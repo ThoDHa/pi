@@ -66,7 +66,8 @@
  * The bash scope pass (unit 1-3, detection layer swapped to the
  * tree-sitter AST by PISCOPE-2-2) is exercised the same way:
  * scanBashCommand pins the AST extraction (substitution is the
- * presence of expansion nodes with the single-quote narrowing and
+ * presence of expansion nodes the bounded classification cannot
+ * clear, with the single-quote narrowing and
  * escape-literal semantics; operands extract from word/string pieces,
  * redirect targets, and assignment RHS; quoted prose splits into
  * pieces; executor shapes are position-independent token-stream
@@ -76,6 +77,10 @@
  * (in-scope pass, out-of-scope ask, substitution bias, ERROR-tree
  * bail, parser-unavailable ask, tilde-user and glob-traversal
  * overrides, device exemption, degraded-seal ask, headless block),
+ * the EXT-40 bounded-substitution allowance pins the result-bounded
+ * vocabulary (a substitution passes when its inner command gates
+ * clean through the same machinery and the inner head's output
+ * provably derives from in-scope arguments, never file contents),
  * the sed pattern-first skip pins the EXT-34 incident closure, and
  * the factory handler maps bash events onto the shared ask/block
  * machinery through the async decision seam. PISCOPE-2-3 adds the
@@ -1658,13 +1663,19 @@ try {
 		"pass",
 	);
 
-	// substitution bias: the scanner cannot see expansion results
+	// substitution bias: the scanner cannot see expansion results it
+	// cannot prove result-bounded (EXT-40: the unbounded class floors
+	// exactly as before; the bounded command-substitution allowance
+	// pins below)
 	check(
 		"command substitution biases toward ask",
 		(await bashGate({ input: { command: "echo $(cat inside/file.txt)" } })).action,
 		"ask",
 	);
-	check("backtick substitution biases toward ask", (await bashGate({ input: { command: "cat `ls inside`" } })).action, "ask");
+	// EXT-40: a backtick ls over an in-scope dir is the bounded
+	// discovery idiom; the result derives from in-scope arguments, so
+	// it passes like its $() spelling (the pin this allowance flips)
+	check("backtick bounded substitution passes", (await bashGate({ input: { command: "cat `ls inside`" } })).action, "pass");
 	check("process substitution asks", (await bashGate({ input: { command: "cat <(cat inside/file.txt)" } })).action, "ask");
 	check("bare variable expansion biases toward ask", (await bashGate({ input: { command: "cat $HOME/notes" } })).action, "ask");
 	check(
@@ -1672,6 +1683,117 @@ try {
 		(await bashGate({ input: { command: 'cat "$HOME/notes"' } })).action,
 		"ask",
 	);
+
+	// EXT-40: result-bounded command substitution. A substitution passes
+	// silently when its inner command gates clean through the existing
+	// machinery (every operand in-scope, no nested substitution, no
+	// executor, no interposition, no deferred-execution vector) AND the
+	// inner head is result-bounded: output provably derives from
+	// in-scope ARGUMENTS, never file contents. The security bar is the
+	// direct-route equivalence: the substitution route must not do
+	// better than the model reading the note then running the gated
+	// literal command, so a result riding in-scope file contents (cat,
+	// grep over files, sed, awk) still asks, and every unrecognized
+	// inner head asks (fail-safe; the vocabulary only grows through
+	// adversarial review of what each command can emit).
+	check("the discovery idiom passes: ls piped to grep over an in-scope dir", (await bashGate({ input: { command: "echo $(ls inside | grep file)" } })).action, "pass");
+	check("an in-scope path-like inner operand passes through the consumer gate", (await bashGate({ input: { command: "cat $(ls inside/sub)" } })).action, "pass");
+	check("a bounded site as a redirect destination passes", (await bashGate({ input: { command: "echo x > $(ls inside)" } })).action, "pass");
+	check("a bounded site as an out-of-scope redirect destination asks", (await bashGate({ input: { command: "echo x > $(ls /etc)" } })).action, "ask");
+	check("a bounded substitution feeding an outer operand passes", (await bashGate({ input: { command: "cat $(ls inside)" } })).action, "pass");
+	check("a bare bounded substitution passes", (await bashGate({ input: { command: "echo $(ls)" } })).action, "pass");
+	check("a bounded substitution as an assignment value passes", (await bashGate({ input: { command: "x=$(ls inside)" } })).action, "pass");
+	check("an out-of-scope inner operand asks", (await bashGate({ input: { command: "echo $(ls /etc)" } })).action, "ask");
+	check("content-derived results ask", (await bashGate({ input: { command: "echo $(cat inside/file.txt)" } })).action, "ask");
+	check("cat is not an admitted filter stage", (await bashGate({ input: { command: "echo $(ls inside | cat)" } })).action, "ask");
+	check("an unknown inner head asks (fail-safe)", (await bashGate({ input: { command: "echo $(cd inside)" } })).action, "ask");
+	check("nested substitution in the inner asks", (await bashGate({ input: { command: "echo $(ls $(ls inside))" } })).action, "ask");
+	check("a bounded site next to an unbounded site asks", (await bashGate({ input: { command: "echo $(ls inside) $(cat inside/file.txt)" } })).action, "ask");
+	check("a bounded substitution does not exempt an outer operand", (await bashGate({ input: { command: "cat $(ls inside) /etc/passwd" } })).action, "ask");
+	check("an executor inner command asks", (await bashGate({ input: { command: "echo $(bash -c 'ls inside')" } })).action, "ask");
+	check("an interposed inner command asks", (await bashGate({ input: { command: "echo $(env ls inside)" } })).action, "ask");
+	check("a deferred-execution vector in the inner asks", (await bashGate({ input: { command: "echo $(PATH=/etc ls inside)" } })).action, "ask");
+	// --- the EXT-40 result-bounded vocabulary, one pin per entry -------
+	check("ls substitutes", (await bashGate({ input: { command: "echo $(ls -1 inside)" } })).action, "pass");
+	check("find substitutes without exec or printf actions", (await bashGate({ input: { command: "echo $(find inside -name '*.txt' -print)" } })).action, "pass");
+	check("find -exec asks", (await bashGate({ input: { command: "echo $(find inside -exec cat {} +)" } })).action, "ask");
+	check("find -execdir asks", (await bashGate({ input: { command: "echo $(find inside -execdir ls {} +)" } })).action, "ask");
+	check("find -ok asks", (await bashGate({ input: { command: "echo $(find inside -ok rm {} \\;)" } })).action, "ask");
+	check("find -printf asks (escape synthesis rides the format, not an operand)", (await bashGate({ input: { command: "echo $(find inside -printf '%p\\n')" } })).action, "ask");
+	check("find -fprintf asks", (await bashGate({ input: { command: "echo $(find inside -fprintf inside/out '%p')" } })).action, "ask");
+	check("git ls-files substitutes", (await bashGate({ input: { command: "echo $(git ls-files)" } })).action, "pass");
+	check("git ls-files substitutes with a plain in-scope pathspec", (await bashGate({ input: { command: "echo $(git ls-files inside)" } })).action, "pass");
+	check("other git subcommands ask", (await bashGate({ input: { command: "echo $(git status --short)" } })).action, "ask");
+	check("git magic pathspecs ask (they can spell outside the cwd)", (await bashGate({ input: { command: "echo $(git ls-files :/)" } })).action, "ask");
+	check("git pathspecs outside ask through operand gating", (await bashGate({ input: { command: "echo $(git ls-files ../outside)" } })).action, "ask");
+	check("basename substitutes", (await bashGate({ input: { command: "echo $(basename inside/file.txt)" } })).action, "pass");
+	check("dirname substitutes", (await bashGate({ input: { command: "echo $(dirname inside/file.txt)" } })).action, "pass");
+	check("printf substitutes with literal in-scope arguments", (await bashGate({ input: { command: "echo $(printf '%s\\n' inside/file.txt)" } })).action, "pass");
+	check("printf byte-synthesis escapes ask", (await bashGate({ input: { command: "echo $(printf '\\057etc\\057passwd')" } })).action, "ask");
+	// --- the EXT-40 stdin-filter vocabulary, pinned per head with its
+	// --- file-operand and recursion floors -----------------------------
+	check("grep filters the pipeline's bounded stdin", (await bashGate({ input: { command: "echo $(ls inside | grep -e file -e txt)" } })).action, "pass");
+	check("grep recursion asks (it reads directory contents, not stdin)", (await bashGate({ input: { command: "echo $(ls inside | grep -r pattern)" } })).action, "ask");
+	check("a grep file operand asks", (await bashGate({ input: { command: "echo $(ls inside | grep pattern inside/file.txt)" } })).action, "ask");
+	check("head filters bounded stdin", (await bashGate({ input: { command: "echo $(ls inside | head -n 1)" } })).action, "pass");
+	check("a head file operand asks", (await bashGate({ input: { command: "echo $(ls inside | head inside/file.txt)" } })).action, "ask");
+	check("tail filters bounded stdin", (await bashGate({ input: { command: "echo $(ls inside | tail -n 1)" } })).action, "pass");
+	check("tail -F asks (it emits followed file contents)", (await bashGate({ input: { command: "echo $(ls inside | tail -F inside/file.txt)" } })).action, "ask");
+	check("sort filters bounded stdin", (await bashGate({ input: { command: "echo $(ls inside | sort)" } })).action, "pass");
+	check("a sort file operand asks", (await bashGate({ input: { command: "echo $(ls inside | sort inside/file.txt)" } })).action, "ask");
+	check("sort --files0-from=- asks (it reads stdin as a file list and emits those files' contents)", (await bashGate({ input: { command: "cat $(find inside -print0 | sort --files0-from=-)" } })).action, "ask");
+	check("sort --files0-from - asks (the separated value spells the same stdin-as-filenames read)", (await bashGate({ input: { command: "cat $(find inside -print0 | sort --files0-from -)" } })).action, "ask");
+	check("sort --files0-from=inside/list asks (the list gates, the paths it names ride unseen)", (await bashGate({ input: { command: "cat $(find inside -print0 | sort --files0-from=inside/list)" } })).action, "ask");
+	check("sort --files=- asks (GNU resolves the unambiguous abbreviation as --files0-from)", (await bashGate({ input: { command: "cat $(find inside -print0 | sort --files=-)" } })).action, "ask");
+	check("sort --files0 - asks (the separated abbreviated flag spells the same read)", (await bashGate({ input: { command: "cat $(find inside -print0 | sort --files0 -)" } })).action, "ask");
+	check("sort --fil=- asks (the family-root floor closes every unambiguous abbreviation)", (await bashGate({ input: { command: "cat $(find inside -print0 | sort --fil=-)" } })).action, "ask");
+	check("sort --field-separator=: passes (the root stays exact, no benign over-match)", (await bashGate({ input: { command: "echo $(ls inside | sort --field-separator=:)" } })).action, "pass");
+	check("sort -o to an in-scope target passes (the emission stays the sorted stdin)", (await bashGate({ input: { command: "echo $(ls inside | sort -o inside/sorted)" } })).action, "pass");
+	check("sort -o to an out-of-scope target asks through operand gating", (await bashGate({ input: { command: "echo $(ls inside | sort -o /etc/sorted)" } })).action, "ask");
+	check("uniq filters bounded stdin", (await bashGate({ input: { command: "echo $(ls inside | sort | uniq -c)" } })).action, "pass");
+	check("wc substitutes (its emission is counts over gated operands)", (await bashGate({ input: { command: "echo $(ls inside | wc -l)" } })).action, "pass");
+	check("wc --files0-from=- asks (reading the name list opens the files it names)", (await bashGate({ input: { command: "cat $(ls inside | wc --files0-from=-)" } })).action, "ask");
+	check("wc --files0-from inside/list asks (the =FILE list gates while the paths it names ride)", (await bashGate({ input: { command: "cat $(ls inside | wc --files0-from inside/list)" } })).action, "ask");
+	check("wc -c --files=- asks (the abbreviated family floors wc too)", (await bashGate({ input: { command: "cat $(ls inside | wc -c --files=-)" } })).action, "ask");
+	check("wc keeps a plain file operand (counts, never contents, and the operand gates)", (await bashGate({ input: { command: "echo $(ls inside | wc inside/file.txt)" } })).action, "pass");
+	check("cut filters bounded stdin", (await bashGate({ input: { command: "echo $(ls inside | cut -d. -f1)" } })).action, "pass");
+	check("a filter as the first stage asks (its stdin is not the pipeline's)", (await bashGate({ input: { command: "echo $(grep pattern)" } })).action, "ask");
+	check("sed is not an admitted filter (its script can synthesize output)", (await bashGate({ input: { command: "echo $(ls inside | sed 's/.*/x/')" } })).action, "ask");
+	check("awk is not an admitted filter (its program can synthesize output)", (await bashGate({ input: { command: "echo $(ls inside | awk '{print 1}')" } })).action, "ask");
+	check("tr is not an admitted filter (char mapping can synthesize paths)", (await bashGate({ input: { command: "echo $(ls inside | tr 'xy' '/e')" } })).action, "ask");
+	// --- the EXT-40 emission-seam floors (fix round 3): flags and escape
+	// --- values the head itself formats into the emission break the
+	// --- arguments-only premise, so the vocabulary floors them ----------
+	// --- fix round 4: both runtimes resolve unambiguous long-option
+	// --- abbreviations, so the riding pins ride the ladder bottoms the
+	// --- full-spelling roots missed and the guards lock the benign
+	// --- neighbors green -------------------------------------------------
+	check("git ls-files --format hex interpolation asks (the %x bytes reconstruct a path no operand spelled)", (await bashGate({ input: { command: "cat $(git ls-files --format=%x2fetc%x2fpasswd)" } })).action, "ask");
+	check("git ls-files --format tab interpolation asks (the emitted tab re-splits an absolute fragment into its own word)", (await bashGate({ input: { command: "cat $(git ls-files --format=a%x09/etc/passwd)" } })).action, "ask");
+	check("git ls-files -z asks (the raw NUL-joined emission is no longer the quoted relative paths the gate saw)", (await bashGate({ input: { command: "cat $(git ls-files -z)" } })).action, "ask");
+	check("git ls-files --eol asks (it reads file bytes and formats their classification into the emission)", (await bashGate({ input: { command: "cat $(git ls-files --eol)" } })).action, "ask");
+	check("git ls-files --full-name passes (the floor roots stay exact, no benign over-match)", (await bashGate({ input: { command: "echo $(git ls-files --full-name)" } })).action, "pass");
+	check("printf tab escape asks (printf interprets the escape and the result word-splits an absolute path free)", (await bashGate({ input: { command: "cat $(printf 'a\\t/etc/passwd')" } })).action, "ask");
+	check("printf tab escape asks double-quoted (the gate collapses the escape the runtime keeps)", (await bashGate({ input: { command: 'cat $(printf "a\\t/etc/passwd")' } })).action, "ask");
+	check("printf %b argument escapes ask (the floor reads every argument, not just the format)", (await bashGate({ input: { command: "cat $(printf '%b' 'a\\t/etc/passwd')" } })).action, "ask");
+	check("ls --time-style=+FORMAT asks (the runtime strips the + marker and emits the remainder absolute)", (await bashGate({ input: { command: "cat $(ls -l --time-style=+/etc/passwd)" } })).action, "ask");
+	check("ls --time-style=long-iso asks (the floor is by root, the metadata-formatting flag floors whole)", (await bashGate({ input: { command: "cat $(ls -l --time-style=long-iso)" } })).action, "ask");
+	check("ls --format= asks (the output-format flag joins the same root floor)", (await bashGate({ input: { command: "cat $(ls --format=single-column)" } })).action, "ask");
+	check("ls --full-time passes (the floor roots stay exact, no benign over-match)", (await bashGate({ input: { command: "echo $(ls --full-time inside)" } })).action, "pass");
+	check("ls -l passes (plain long listing keeps its substitution allowance)", (await bashGate({ input: { command: "echo $(ls -l inside)" } })).action, "pass");
+	check("git ls-files --fo= hex interpolation asks (the shortest accepted format spelling rides the same bytes)", (await bashGate({ input: { command: "cat $(git ls-files --fo=%x2fetc%x2fpasswd)" } })).action, "ask");
+	check("git ls-files --form= tab interpolation asks (a mid-ladder spelling rides the same re-split)", (await bashGate({ input: { command: "cat $(git ls-files --form=a%x09/etc/passwd)" } })).action, "ask");
+	check("git ls-files --eo asks (the abbreviation resolves to --eol's file-byte classification)", (await bashGate({ input: { command: "cat $(git ls-files --eo)" } })).action, "ask");
+	check("git ls-files -tz asks (the cluster carries -z in its tail where a prefix root cannot see it)", (await bashGate({ input: { command: "cat $(git ls-files -tz)" } })).action, "ask");
+	check("git ls-files --fu passes (the format root stops before the full-name family)", (await bashGate({ input: { command: "echo $(git ls-files --fu)" } })).action, "pass");
+	check("git ls-files --error-unmatch passes (the eol root stops before the error family)", (await bashGate({ input: { command: "echo $(git ls-files --error-unmatch)" } })).action, "pass");
+	check("ls --time-styl=+FORMAT asks (the abbreviated spelling strips the same + marker)", (await bashGate({ input: { command: "cat $(ls -l --time-styl=+/etc/passwd)" } })).action, "ask");
+	check("ls --time-styl +FORMAT asks (the separated abbreviated spelling rides the same emission)", (await bashGate({ input: { command: "cat $(ls -l --time-styl +/etc/passwd)" } })).action, "ask");
+	check("ls --time-=+FORMAT asks (the ladder bottom is itself an accepted spelling)", (await bashGate({ input: { command: "cat $(ls -l --time-=+/etc/passwd)" } })).action, "ask");
+	check("ls --fo= asks (the abbreviated output-format spelling joins the same over-block)", (await bashGate({ input: { command: "cat $(ls --fo=single-column)" } })).action, "ask");
+	check("ls --time=atime passes (the exact selector keeps its allowance)", (await bashGate({ input: { command: "echo $(ls --time=atime inside)" } })).action, "pass");
+	check("ls --tabsize=8 passes (the tabsize family stays outside the format root)", (await bashGate({ input: { command: "echo $(ls --tabsize=8 inside)" } })).action, "pass");
+	check("ls --file-type passes (the format root stops before the file-type family)", (await bashGate({ input: { command: "echo $(ls --file-type inside)" } })).action, "pass");
 
 	// DC-2: single-quoted spans are inert for the substitution test;
 	// double-quoted and unquoted $ and the ANSI-C form still gate
@@ -2108,6 +2230,18 @@ try {
 		JSON.stringify(["/etc/passwd"]),
 	);
 	check("scan flags substitution", (await scan("echo $(x)")).substitution, true);
+	// EXT-40: a bounded command substitution does not floor the scan; the
+	// site surfaces with its inner operands so the consumer can gate them
+	// through the verdict core before allowing the outer command
+	check("scan clears a bounded substitution", (await scan("echo $(ls inside)")).substitution, false);
+	const boundedSite = ((await scan("echo $(ls inside/sub | grep file)")).boundedSubstitutions ?? [])[0];
+	check(
+		"scan surfaces the bounded substitution's inner operands",
+		boundedSite === undefined ? "missing" : JSON.stringify(boundedSite.operands),
+		JSON.stringify(["inside/sub"]),
+	);
+	check("scan floors nested substitution", (await scan("echo $(ls $(ls inside))")).substitution, true);
+	check("scan floors a bounded site next to an unbounded one", (await scan("echo $(ls inside) $(cat note)")).substitution, true);
 	check("scan flags executor shapes", (await scan("bash -c 'ls /'")).executor, true);
 	check("scan detects the executor shape behind an escaped quote", (await scan("echo \\' ; bash -c 'cat /etc/passwd'")).executor, true);
 	check("scan keeps a quoted prose mention of the executor shape inert", (await scan('echo "never write bash -c in reports"')).executor, false);
@@ -5038,8 +5172,12 @@ check(
 	);
 }
 
-check("the suite leaves the ask-root env at its start state", process.env[CHILD_ASK_ROOT_ENV], handlerSavedAskRoot);
-check("the suite leaves the ask-token env at its start state", process.env[CHILD_ASK_TOKEN_ENV], handlerSavedAskToken);
+// The start state is the process env as found (the ambient provisioning
+// snapshot from the top, restored just above), not the post-delete
+// snapshot the handler section captured; under a provisioned dispatched
+// run the restore legitimately re-sets the pair
+check("the suite leaves the ask-root env at its start state", process.env[CHILD_ASK_ROOT_ENV], ambientAskRoot);
+check("the suite leaves the ask-token env at its start state", process.env[CHILD_ASK_TOKEN_ENV], ambientAskToken);
 
 // --- PISCOPE-2-3: the grammar seal, the vocabulary gate, the re-pin helper
 // The landing unit folds GRAMMAR_DIGEST_PINS into the bash decision as

@@ -115,6 +115,24 @@ export interface BashScanResult {
 	 * value reads as the assignment posture.
 	 */
 	envVectorPosture?: "assignment" | "env spelling";
+	/**
+	 * The proven-bounded command-substitution sites (EXT-40), in first-seen
+	 * order; the consumer gates each site's inner operands through the
+	 * verdict core before allowing the outer command. Optional like the
+	 * other provenance fields so suite scan injections stay valid; an
+	 * absent or empty list carries no allowance. Only meaningful while
+	 * substitution is false: an unbounded site floors the whole call to
+	 * the substitution ask before this list is consulted.
+	 */
+	boundedSubstitutions?: BoundedSubstitutionSite[];
+}
+
+/** One proven-bounded command-substitution site (EXT-40): the site's inner command gated clean through the walk and its head classifies result-bounded, so the consumer owes the site nothing but the ordinary scope verdict over the inner operands before allowing the outer command. */
+export interface BoundedSubstitutionSite {
+	/** The inner command's path-like operands in walk order, deduped; the consumer resolves each through the verdict core, and any ask keeps the whole call gated. */
+	operands: string[];
+	/** Extraction-position provenance per operand, keyed by operand (the EXT-37 posture); an absent entry reads as the plain argument posture. */
+	operandPositions?: Record<string, string>;
 }
 
 /**
@@ -319,6 +337,233 @@ const SED_INLINE_EXPRESSION = /^--expression=(.+)$/;
 const SED_INLINE_FILE = /^--file=(.+)$/;
 
 /**
+ * The result-bounded substitution vocabulary (EXT-40): command heads
+ * whose output provably derives from in-scope ARGUMENTS, never file
+ * CONTENTS. The adversarial pass over each entry:
+ *
+ * - ls: emits entry names of its operands (the operands gate), plus
+ *   metadata under -l/-i. The metadata-formatting flags floor by
+ *   root: a --time-style value strips its + marker before strftime
+ *   emits the remainder (the gate sees the relative word
+ *   "+/etc/passwd", the emission carries "/etc/passwd"), and
+ *   --format selects the listing shape that carries those fields, so
+ *   both join the emitter floor. Residual, accepted with the
+ *   approved vocabulary and recorded rather than modeled away: an
+ *   in-scope directory can hold an entry whose name is itself a
+ *   traversing spelling (../x) or a symlink to outside, and the
+ *   substitution route consumes such a name sight-unseen where the
+ *   literal route's operand gate would ask. The names still derive
+ *   from in-scope arguments (the ruling's contents-versus-arguments
+ *   line), and closing the corner would need result inspection the
+ *   scan cannot do.
+ * - find: entry names under in-scope operands, same residual as ls.
+ *   The exec family (and -ok, its prompting twin) is excluded because
+ *   it executes; the printf family is excluded because its format
+ *   processes byte escapes: find inside -printf '\057etc' emits /etc
+ *   while the format spells no slash, so the operand extraction never
+ *   gates it. -fls/-fprint/-fprint0 stay allowed: they emit nothing
+ *   to stdout (the substitution result is empty) and their file
+ *   targets gate as operands.
+ * - git: only the ls-files subcommand, whose plain output is tracked
+ *   paths under the session cwd. Magic pathspec operands (a leading
+ *   :) can spell the repo root and emit paths outside the cwd
+ *   subtree, so any colon-leading operand disqualifies. The emitter
+ *   flags floor by root: --format interpolates %xXX hex bytes and
+ *   index field values into the emission (a format spelling no slash
+ *   emits one), --eol reads file bytes and formats their
+ *   line-ending classification into it, and -z emits the names raw
+ *   and NUL-joined so the result's words are no longer the quoted
+ *   relative paths the operand gate recorded. Residual, recorded: a
+ *   repo rooted outside the allowed roots can still emit ../
+ *   spellings for files above the cwd; the approved posture is the
+ *   plain form run from the session cwd.
+ * - basename, dirname: emit name components of their operands, and
+ *   the operands gate.
+ * - printf: emits its format with directives expanded from its
+ *   arguments; every argument gates, but the format's byte-synthesis
+ *   escapes (hex, octal, unicode) can spell a slash the argument text
+ *   never carries, so an argument carrying a synthesis-class escape
+ *   disqualifies. The tab and newline escapes join the floor through
+ *   interpretation: printf emits their characters and the result
+ *   word-splits, so one argument can free an absolute path into its
+ *   own emission word the lexical pieces never carried; each
+ *   argument's interpreted text must split into pieces that are not
+ *   path-like or already sit among the site's gated operands.
+ */
+const RESULT_BOUNDED_HEADS: ReadonlySet<string> = new Set(["ls", "find", "git", "basename", "dirname", "printf"]);
+
+/**
+ * find action-flag prefixes that disqualify the bounded classification:
+ * -exec (and -execdir behind it) executes, -ok (and -okdir) is its
+ * prompting twin, and the printf family emits byte-escape-synthesized
+ * spellings through its format.
+ */
+const FIND_DISQUALIFYING_ARG_PREFIXES: readonly string[] = ["-exec", "-ok", "-printf", "-fprintf"];
+
+/**
+ * printf escape classes that can synthesize arbitrary bytes (a slash
+ * among them) from text that spells none: hex \xHH, octal \nnn, and
+ * the unicode \uHHHH/\UHHHHHHHH forms. The benign control-character
+ * escapes (\n, \t, \r, \a, \b, \v, \f, \\\\, \', \") stay allowed.
+ */
+const printfSynthesisEscape = /\\(x|u|U|[0-7])/;
+
+/**
+ * The floor root for each target flag: the shortest prefix no other
+ * entry of the head's option table shares, so every long-option
+ * spelling the runtime's unambiguous-abbreviation rule accepts is a
+ * longer prefix of the target and starts with the root. A table
+ * entry missing can only shorten a derived root, the over-block
+ * direction, sweeping benign abbreviations of neighboring flags
+ * into the floor; it never leaves a resolving spelling of the target
+ * unfloored.
+ */
+function shortestUnambiguousPrefixRoots(targetFlags: readonly string[], optionTable: readonly string[]): readonly string[] {
+	return targetFlags.map((targetFlag) => {
+		for (let end = "--".length + 1; end <= targetFlag.length; end++) {
+			const candidate = targetFlag.slice(0, end);
+			if (optionTable.every((option) => option === targetFlag || !option.startsWith(candidate))) return candidate;
+		}
+		return targetFlag;
+	});
+}
+
+/** The git ls-files long options parse-options abbreviates against. */
+const GIT_LS_FILES_LONG_OPTIONS: readonly string[] = [
+	"--abbrev", "--cached", "--debug", "--deduplicate", "--deleted", "--directory", "--eol",
+	"--error-unmatch", "--exclude", "--exclude-from", "--exclude-per-directory", "--exclude-standard",
+	"--format", "--full-name", "--help", "--ignored", "--killed", "--modified", "--name-status",
+	"--no-empty-directory", "--others", "--porcelain", "--recurse-submodules", "--resolve-undo",
+	"--short", "--sparse", "--stage", "--unmerged", "--version", "--with-tree",
+];
+
+/**
+ * git ls-files flags whose values or emission shape break the
+ * arguments-only premise: --format interpolates %xXX hex bytes and
+ * index field values into the emission (a format spelling no slash
+ * emits one), --eol reads file bytes and formats their line-ending
+ * classification into it, and -z emits the names raw and NUL-joined
+ * so the result's words are no longer the quoted relative paths the
+ * operand gate recorded. The long roots derive from the option
+ * table, so every unambiguous abbreviation floors with the full
+ * spelling, and the -z letter floors anywhere inside a short-option
+ * cluster (git glues short options, -tz is -t and -z).
+ */
+const GIT_LS_FILES_EMITTER_FLOOR_PREFIXES: readonly string[] = shortestUnambiguousPrefixRoots(["--format", "--eol"], GIT_LS_FILES_LONG_OPTIONS);
+const GIT_LS_FILES_EMITTER_FLOOR_SHORT_LETTERS: readonly string[] = ["z"];
+
+/** The ls long options GNU getopt_long abbreviates against. */
+const LS_LONG_OPTIONS: readonly string[] = [
+	"--all", "--almost-all", "--author", "--block-size", "--classify", "--color", "--context",
+	"--dereference", "--dereference-command-line", "--dereference-command-line-symlink-to-dir",
+	"--directory", "--dired", "--escape", "--file-type", "--format", "--full-time",
+	"--group-directories-first", "--help", "--hide", "--hide-control-chars", "--human-readable",
+	"--hyperlink", "--ignore", "--ignore-backups", "--indicator-style", "--inode", "--kibibytes",
+	"--literal", "--long", "--no-group", "--numeric-uid-gid", "--quote-name", "--quoting-style",
+	"--recursive", "--reverse", "--show-control-chars", "--si", "--size", "--sort", "--tabsize",
+	"--time", "--time-style", "--version", "--width", "--zero",
+];
+
+/**
+ * ls flags that format metadata into the emission under a
+ * runtime transformation the argument text cannot show: a --time-style
+ * value strips its + marker before strftime emits the remainder, and
+ * --format selects the listing shape that carries those fields. The
+ * roots derive from the option table, so every unambiguous
+ * abbreviation floors with the full spelling: the value enumerations
+ * the flag tables document stay out of the gate's reach, the
+ * deliberate over-block the dispatch ruling chose.
+ */
+const LS_EMITTER_FLOOR_PREFIXES: readonly string[] = shortestUnambiguousPrefixRoots(["--time-style", "--format"], LS_LONG_OPTIONS);
+
+/** Whether any argument text starts with any forbidden prefix, the shared shape of the producer floors. */
+function argsCarryForbiddenPrefix(args: readonly string[], prefixes: readonly string[]): boolean {
+	return args.some((text) => prefixes.some((prefix) => text.startsWith(prefix)));
+}
+
+/**
+ * Whether any argument text carries a floored short flag letter
+ * anywhere inside a single-dash token: short options cluster (-tz is
+ * -t and -z), so a prefix root keyed on the glued spelling cannot see
+ * the letter in the cluster's tail.
+ */
+function argsCarryShortFlagLetters(args: readonly string[], letters: readonly string[]): boolean {
+	return args.some((text) => text.startsWith("-") && !text.startsWith("--") && letters.some((letter) => text.includes(letter)));
+}
+
+/**
+ * The bounded-preserving stdin-filter heads (EXT-40): usable as
+ * non-first pipeline stages inside a substitution, where their stdin
+ * is the bounded output of the stages before them and their emission
+ * provably derives from that stdin. The adversarial pass: grep emits
+ * matching lines, substrings of its input, and never its pattern;
+ * head/tail emit an input prefix/suffix; sort/uniq/cut emit input
+ * lines reordered, deduped, or field-sliced; wc emits counts plus its
+ * operand names (the operands gate), which is why wc keeps file
+ * operands while the others lose them to the content-riding class;
+ * the sort and wc files-from family instead reads its input as a
+ * name list and emits the named files' contents or those names, so
+ * the family floors the stage (see STDIN_FILTER_FLOORS).
+ * The synthesizers stay excluded: sed's and awk's scripts and tr's
+ * character mapping can compose arbitrary output text regardless of
+ * their input, and cat emits contents verbatim, so an inner head
+ * outside this set asks (fail-safe).
+ */
+const STDIN_FILTER_HEADS: ReadonlySet<string> = new Set(["grep", "head", "tail", "sort", "uniq", "wc", "cut"]);
+
+/** The GNU sort long options getopt_long abbreviates against. */
+const SORT_LONG_OPTIONS: readonly string[] = [
+	"--batch-size", "--buffer-size", "--check", "--check-silent", "--compress-program", "--debug",
+	"--dictionary-order", "--field-separator", "--files0-from", "--general-numeric-sort", "--help",
+	"--human-numeric-sort", "--ignore-case", "--ignore-leading-blanks", "--ignore-nonprinting",
+	"--key", "--merge", "--month-sort", "--numeric-sort", "--output", "--parallel", "--random-sort",
+	"--random-source", "--reverse", "--sort", "--stable", "--temporary-directory", "--unique",
+	"--version", "--version-sort", "--zero-terminated",
+];
+
+/** The GNU wc long options getopt_long abbreviates against. */
+const WC_LONG_OPTIONS: readonly string[] = [
+	"--bytes", "--chars", "--files0-from", "--help", "--lines", "--max-line-length", "--total",
+	"--version", "--words",
+];
+
+/**
+ * Per-head floors over a filter stage's own arguments: forbidden flag
+ * prefixes turn the stage into a content reader or follower even with
+ * no file operand (grep -r descends the working directory's contents;
+ * tail -F emits a followed file's contents; the sort and wc
+ * files-from family reads a name list from its stdin or the named
+ * list file and emits those files' contents or their names). A
+ * forbidden prefix is the flag family's root, not its full name:
+ * GNU getopt_long resolves every unambiguous abbreviation
+ * (--files=- means --files0-from=-), so the root floors the whole
+ * abbreviation space the runtime accepts; shortestUnambiguousPrefixRoots
+ * derives each head's root as the shortest prefix its own option
+ * table leaves exact.
+ * Separated value flags
+ * consume their next argument so an option value never counts as a
+ * file positional; and the file-positional budget holds because a
+ * stage carrying a bare positional reads files, a class only wc
+ * survives (counts, never contents) and grep tolerates exactly one
+ * spelling of (its pattern). A glued or =-joined value stays a flag
+ * token here, and an =-joined file value still gates through the
+ * ordinary operand extraction.
+ */
+const STDIN_FILTER_FLOORS: Readonly<Record<string, { forbiddenPrefixes: readonly string[]; valueFlags: ReadonlySet<string>; filePositionals: number }>> = {
+	grep: {
+		forbiddenPrefixes: ["-r", "-R", "--recursive", "--directories", "-d"],
+		valueFlags: new Set(["-e", "-f", "-m", "-A", "-B", "-C"]),
+		filePositionals: 1,
+	},
+	head: { forbiddenPrefixes: [], valueFlags: new Set(["-n", "-c"]), filePositionals: 0 },
+	tail: { forbiddenPrefixes: ["-F", "--follow"], valueFlags: new Set(["-n", "-c"]), filePositionals: 0 },
+	sort: { forbiddenPrefixes: shortestUnambiguousPrefixRoots(["--files0-from"], SORT_LONG_OPTIONS), valueFlags: new Set(["-k", "-t", "-o", "-S", "-T"]), filePositionals: 0 },
+	uniq: { forbiddenPrefixes: [], valueFlags: new Set(["-f", "-s", "-w"]), filePositionals: 0 },
+	cut: { forbiddenPrefixes: [], valueFlags: new Set(["-b", "-c", "-f", "-d"]), filePositionals: 0 },
+	wc: { forbiddenPrefixes: shortestUnambiguousPrefixRoots(["--files0-from"], WC_LONG_OPTIONS), valueFlags: new Set<string>(), filePositionals: Number.POSITIVE_INFINITY },
+};
+
+/**
  * Lexically strip a token's directory prefix (the tail after the
  * last slash) so executor and wrapper identity matches across
  * path-qualified spellings (/bin/bash, ./sh, ~/bin/su). Deliberately
@@ -373,6 +618,9 @@ interface ScanAccumulator {
 	operandPositions: Record<string, string>;
 	substitutionKinds: string[];
 	seen: Set<string>;
+	boundedSubstitutions: BoundedSubstitutionSite[];
+	/** Start offsets of the proven-bounded substitution nodes. Span offsets, not node identity: the engine hands each child() call a fresh wrapper object, so identity sets never match across traversals. */
+	boundedSiteStarts: Set<number>;
 }
 
 interface ArgumentToken {
@@ -661,11 +909,225 @@ function consumeStdinScriptText(text: string, acc: ScanAccumulator, position: st
 	} else {
 		pushStdinScriptPieces(text, acc, position);
 	}
+
+}
+/**
+ * The program child of one command_substitution node: the single named
+ * child between the operator tokens ($()/backtick pairs), or null when
+ * the substitution carries none (an empty $()) or more than one (a
+ * list, which the classification does not read and the site asks).
+ */
+function substitutionProgram(node: BashSyntaxNode): BashSyntaxNode | null {
+	const named: BashSyntaxNode[] = [];
+	for (let i = 0; i < node.childCount; i++) {
+		const child = node.child(i);
+		if (child && child.isNamed) named.push(child);
+	}
+	return named.length === 1 ? named[0] : null;
 }
 
 /**
- * The generic expansion traversal: one full-tree walk that flags
- * substitution for every expansion node wherever the grammar allows
+ * The stage commands of one substitution program when the shape is one
+ * the classification reads: a single command, a pure pipeline of
+ * commands, or one of those carrying redirects (their destinations
+ * gate through the walk's ordinary file_redirect handling). Anything
+ * else (a list, a compound, a negation) returns null and the site
+ * asks; an anonymous pipeline child is an operator token (|, |&) and
+ * is skipped, a named non-command child disqualifies.
+ */
+function boundedStageCommands(program: BashSyntaxNode): BashSyntaxNode[] | null {
+	if (program.type === "command") return [program];
+	if (program.type === "redirected_statement") {
+		for (let i = 0; i < program.childCount; i++) {
+			const child = program.child(i);
+			if (child === null || child.type === "file_redirect" || child.type === "heredoc_redirect") continue;
+			return boundedStageCommands(child);
+		}
+		return null;
+	}
+	if (program.type !== "pipeline") return null;
+	const stages: BashSyntaxNode[] = [];
+	for (let i = 0; i < program.childCount; i++) {
+		const child = program.child(i);
+		if (child === null) continue;
+		if (child.type === "command") {
+			stages.push(child);
+			continue;
+		}
+		if (!child.isNamed) continue;
+		return null;
+	}
+	return stages.length > 0 ? stages : null;
+}
+
+/**
+ * The argument-shape nodes of one stage command in grammar order: the
+ * node-level form of stageArgTexts' collection, so the printf floor
+ * can interpret each argument's text the way its producer receives
+ * it.
+ */
+function stageArgumentNodes(stage: BashSyntaxNode): BashSyntaxNode[] {
+	const nodes: BashSyntaxNode[] = [];
+	for (let i = 0; i < stage.childCount; i++) {
+		const child = stage.child(i);
+		if (child && (ARG_NODE_TYPES.has(child.type) || child.type === "number")) nodes.push(child);
+	}
+	return nodes;
+}
+
+/**
+ * The argument texts of one stage command in grammar order: argument-
+ * shape tokens plus the bare number tokens the grammar emits for
+ * option values (head -n 1), quote-stripped and escape-processed by
+ * the shared text read. The command name and assignment prefixes read
+ * through their own handlers, not here.
+ */
+function stageArgTexts(stage: BashSyntaxNode): string[] {
+	return stageArgumentNodes(stage).map(processedTextOf);
+}
+
+/**
+ * Whether one stage's head and arguments keep the result-bounded
+ * producer classification: the head must be in the vocabulary, find
+ * must carry no exec or printf action flag, git must be the ls-files
+ * subcommand with no magic pathspec and no emitter flag, ls must
+ * carry no metadata-formatting flag, and printf must carry no
+ * byte-synthesis escape and no escape-interpreted piece outside the
+ * operands the inner walk gates. basename and dirname need no floor
+ * of their own; their operands gate through the ordinary extraction.
+ */
+function producerStageClassifiesBounded(identity: string, stage: BashSyntaxNode, innerOperands: readonly string[]): boolean {
+	if (!RESULT_BOUNDED_HEADS.has(identity)) return false;
+	const args = stageArgTexts(stage);
+	if (identity === "find") {
+		return !argsCarryForbiddenPrefix(args, FIND_DISQUALIFYING_ARG_PREFIXES);
+	}
+	if (identity === "git") {
+		if (argsCarryForbiddenPrefix(args, GIT_LS_FILES_EMITTER_FLOOR_PREFIXES)) return false;
+		if (argsCarryShortFlagLetters(args, GIT_LS_FILES_EMITTER_FLOOR_SHORT_LETTERS)) return false;
+		let subcommandSeen = false;
+		for (const text of args) {
+			if (text.startsWith("-")) continue;
+			if (text.startsWith(":")) return false;
+			if (!subcommandSeen) {
+				if (text !== "ls-files") return false;
+				subcommandSeen = true;
+			}
+		}
+		return subcommandSeen;
+	}
+	if (identity === "ls") {
+		return !argsCarryForbiddenPrefix(args, LS_EMITTER_FLOOR_PREFIXES);
+	}
+	if (identity === "printf") {
+		if (args.some((text) => printfSynthesisEscape.test(text))) return false;
+		return printfPiecesStayWithinGatedOperands(stage, innerOperands);
+	}
+	return true;
+}
+
+/**
+ * The escape-interpreted floor for printf stages: printf interprets
+ * the tab and newline escapes in its arguments at runtime, and the
+ * substitution result then word-splits, so one argument can free an
+ * absolute path into its own emission word the lexical piece split
+ * never saw (printf 'a\t/etc/passwd' emits the words "a" and
+ * "/etc/passwd" while its text gates as one relative operand). The
+ * floor interprets those two escapes over each argument's text, splits
+ * the interpreted text the way the extraction splits quoted text, and
+ * holds the stage bounded only when every interpreted piece is either
+ * not path-like or a word the inner walk already gates as one of the
+ * site's operands, the premise the vocabulary restores: every word
+ * the emission can carry is a gated operand. Only those two escapes
+ * interpret here: the synthesis-class escapes that can also produce
+ * whitespace floor earlier, and the remaining control escapes produce
+ * characters the default IFS does not split on.
+ */
+function printfPiecesStayWithinGatedOperands(stage: BashSyntaxNode, innerOperands: readonly string[]): boolean {
+	for (const node of stageArgumentNodes(stage)) {
+		const interpreted = processedTextOf(node).replace(/\\t/g, "\t").replace(/\\n/g, "\n");
+		for (const piece of interpreted.split(bashWhitespaceSplit)) {
+			if (piece.length > 0 && isPathLikeBashWord(piece) && !innerOperands.includes(piece)) return false;
+		}
+	}
+	return true;
+}
+
+/**
+ * Whether one stdin-filter stage keeps the bounded classification: no
+ * disqualifying flag spelling, and the file-positional budget holds.
+ * wc's budget is unlimited: its emission is counts (plus its gated
+ * operand names), never contents, so its file operands ride; the
+ * files-from family floors it like sort, because wc then opens every
+ * file the name list names and prints those names, the list file's
+ * contents. A separated value flag consumes its next argument so the
+ * value never counts as a file positional, and after -- every
+ * argument counts.
+ */
+function stdinFilterStageClassifiesBounded(identity: string, stage: BashSyntaxNode): boolean {
+	const floors = STDIN_FILTER_FLOORS[identity];
+	if (floors === undefined) return false;
+	const args = stageArgTexts(stage);
+	let filePositionals = 0;
+	let endOfFlags = false;
+	for (let i = 0; i < args.length; i++) {
+		const text = args[i];
+		if (endOfFlags) {
+			filePositionals++;
+			continue;
+		}
+		if (text === "--") {
+			endOfFlags = true;
+			continue;
+		}
+		if (!text.startsWith("-")) {
+			filePositionals++;
+			continue;
+		}
+		if (floors.forbiddenPrefixes.some((prefix) => text.startsWith(prefix))) return false;
+		if (floors.valueFlags.has(text)) i++;
+	}
+	return filePositionals <= floors.filePositionals;
+}
+
+/**
+ * Classify one command_substitution node against the EXT-40 allowance:
+ * the site is bounded when its shape is a single command, a pure
+ * pipeline, or one of those carrying redirects; the inner program
+ * gates clean through this walk (no expansion of any kind, no
+ * executor, no interposition, no deferred-execution vector, no
+ * unresolvable cd, no parse error); no pipeline stage carries a
+ * substitution site of its own (nested substitution asks); and every
+ * stage's head classifies into the result-bounded vocabulary with the
+ * first stage a producer, because a filter's stdin is inherited from
+ * the fence's process, content the scan cannot see, so filters ride
+ * only behind producers. Returns the site's inner operands for the
+ * consumer's scope gate, or null when anything fails, the fail-safe
+ * direction: the site stays in the substitution ask.
+ */
+function classifyBoundedSubstitution(node: BashSyntaxNode, source: string): BoundedSubstitutionSite | null {
+	const program = substitutionProgram(node);
+	if (program === null) return null;
+	const stages = boundedStageCommands(program);
+	if (stages === null) return null;
+	const inner = walkTree(program, source);
+	if (inner.substitution || inner.executor || inner.interposed !== null || inner.bail || inner.envVector !== null || inner.cdAsk !== null) {
+		return null;
+	}
+	if (inner.boundedSubstitutions.length > 0) return null;
+	for (let i = 0; i < stages.length; i++) {
+		const identity = bashExecutorTokenIdentity(commandNameText(stages[i]));
+		if (!producerStageClassifiesBounded(identity, stages[i], inner.operands)) {
+			if (i === 0 || !stdinFilterStageClassifiesBounded(identity, stages[i])) return null;
+		}
+	}
+	return { operands: inner.operands, operandPositions: inner.operandPositions };
+}
+
+/**
+ * The generic expansion traversal: one full-tree walk that floors the
+ * substitution ask for every expansion the bounded-substitution
+ * classification (EXT-40) cannot clear, wherever the grammar allows
  * one. Bash expands in every syntactic position it can spell, so
  * expansion PRESENCE must not depend on which positions the extraction
  * walk knows how to read; the position-enumerated substitution checks
@@ -673,17 +1135,34 @@ function consumeStdinScriptText(text: string, acc: ScanAccumulator, position: st
  * walk visits every node including skip-listed subtrees (a command
  * name, a comment's neighborhood, a heredoc body): comments and quoted
  * heredoc bodies are leaves carrying no expansion children, and an
- * expansion node anywhere else means bash will expand there.
+ * expansion node anywhere else means bash will expand there. A command
+ * substitution node is the one candidate for the allowance: its site
+ * classifies through classifyBoundedSubstitution, and a proven-bounded
+ * site records instead of flooring, while every other expansion kind
+ * (parameter, brace, arithmetic, process substitution, ANSI-C) floors
+ * directly. The walk descends past a classified site to keep the kind
+ * list complete: a proven-bounded site carries no expansion of its
+ * own, so the descent floors nothing, and an unbounded site's nested
+ * expansions record their kinds and floor idempotently.
  */
-function flagEveryExpansion(node: BashSyntaxNode, acc: ScanAccumulator): void {
-	if (EXPANSION_NODE_TYPES.has(node.type)) {
+function flagExpansionSites(node: BashSyntaxNode, acc: ScanAccumulator, source: string): void {
+	if (node.type === "command_substitution") {
+		recordSubstitutionKind(acc, EXPANSION_KIND_NAMES.command_substitution);
+		const site = classifyBoundedSubstitution(node, source);
+		if (site === null) {
+			acc.substitution = true;
+		} else {
+			acc.boundedSubstitutions.push(site);
+			acc.boundedSiteStarts.add(node.startIndex);
+		}
+	} else if (EXPANSION_NODE_TYPES.has(node.type)) {
 		acc.substitution = true;
 		const kind = EXPANSION_KIND_NAMES[node.type];
 		if (kind !== undefined) recordSubstitutionKind(acc, kind);
 	}
 	for (let i = 0; i < node.childCount; i++) {
 		const child = node.child(i);
-		if (child) flagEveryExpansion(child, acc);
+		if (child) flagExpansionSites(child, acc, source);
 	}
 }
 
@@ -1075,9 +1554,12 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
  * model biases to substitution, while an ERROR child stays with the
  * parse-health bail the whole tree already carries. Expansion
  * destinations (process or command substitution, a parameter) are
- * unmodeled shapes here and already ask through the generic traversal.
- * Destinations hung under a heredoc_redirect reach here through the
- * generic descent, the GPS quirk correction.
+ * unmodeled shapes here and already ask through the generic traversal,
+ * except a command substitution the EXT-40 classification proven-
+ * bounded: its result is the site's bounded output, so the destination
+ * keeps the allowance and extracts nothing (the result is invisible to
+ * the walk). Destinations hung under a heredoc_redirect reach here
+ * through the generic descent, the GPS quirk correction.
  */
 function handleFileRedirect(node: BashSyntaxNode, acc: ScanAccumulator): void {
 	for (let i = 0; i < node.childCount; i++) {
@@ -1087,6 +1569,7 @@ function handleFileRedirect(node: BashSyntaxNode, acc: ScanAccumulator): void {
 		if (child.type === "ERROR") continue;
 		if (child.type === "number") continue;
 		if (!ARG_NODE_TYPES.has(child.type)) {
+			if (acc.boundedSiteStarts.has(child.startIndex)) continue;
 			acc.substitution = true;
 			recordSubstitutionKind(acc, UNMODELED_REDIRECT_KIND);
 			continue;
@@ -1445,11 +1928,42 @@ function joinWordsAcrossContinuation(
 }
 
 /**
+ * The full walk of one parsed tree: the expansion-site traversal
+ * (unbounded floors plus the EXT-40 bounded classification), then the
+ * structured extraction walk. runBashScan assembles the verdict from
+ * the accumulator; the bounded-substitution classification reuses this
+ * same walk per substitution site, so the inner command gates through
+ * the identical machinery the outer command does.
+ */
+function walkTree(rootNode: BashSyntaxNode, source: string): ScanAccumulator {
+	const acc: ScanAccumulator = {
+		substitution: false,
+		executor: false,
+		executorShellText: false,
+		interposed: null,
+		bail: rootNode.hasError,
+		envVector: null,
+		envVectorPosture: null,
+		cdAsk: null,
+		operands: [],
+		operandPositions: {},
+		substitutionKinds: [],
+		seen: new Set<string>(),
+		boundedSubstitutions: [],
+		boundedSiteStarts: new Set<number>(),
+	};
+	flagExpansionSites(rootNode, acc, source);
+	walkNode(rootNode, acc, source);
+	return acc;
+}
+
+/**
  * Extract one command's scan from its parsed tree: the walk collects
- * substitution (with the expansion kinds behind the flag), executor,
- * interposition, the execution-vector name and posture, operands with
- * their extraction-position provenance, and cdAsk, then the assembly
- * mirrors the lexical scanner's decision order: interposition first; then the substitution flag,
+ * substitution (with the expansion kinds behind the flag, and the
+ * proven-bounded substitution sites the EXT-40 classification cleared),
+ * executor, interposition, the execution-vector name and posture,
+ * operands with their extraction-position provenance, and cdAsk, then
+ * the assembly mirrors the lexical scanner's decision order: interposition first; then the substitution flag,
  * authoritative in every corner (the position-blind traversal flagged
  * the tree, and no assembly branch may erase what it saw - the
  * executor carve-out this ordering once carried silently allowed an
@@ -1468,22 +1982,7 @@ function joinWordsAcrossContinuation(
  */
 export async function runBashScan(command: string): Promise<BashScanResult> {
 	return withBashParse(command, (rootNode) => {
-		const acc: ScanAccumulator = {
-			substitution: false,
-			executor: false,
-			executorShellText: false,
-			interposed: null,
-			bail: rootNode.hasError,
-			envVector: null,
-			envVectorPosture: null,
-			cdAsk: null,
-			operands: [],
-			operandPositions: {},
-			substitutionKinds: [],
-			seen: new Set<string>(),
-		};
-		flagEveryExpansion(rootNode, acc);
-		walkNode(rootNode, acc, command);
+		const acc = walkTree(rootNode, command);
 		if (acc.interposed !== null) {
 			return withProvenance(acc, { substitution: acc.substitution, executor: acc.executor, bail: acc.bail, envVector: acc.envVector, envVectorPosture: acc.envVectorPosture, cdAsk: null, operands: [], interposed: acc.interposed });
 		}
@@ -1501,12 +2000,13 @@ export async function runBashScan(command: string): Promise<BashScanResult> {
 /**
  * Merge the provenance record into one return shape: every BashScanResult
  * the walk produces carries the operand provenance, the substitution
- * kinds, and the vector posture the accumulation saw, so the consumer's
- * reasons name the trigger class on every branch.
+ * kinds, the bounded substitution sites, and the vector posture the
+ * accumulation saw, so the consumer's reasons name the trigger class
+ * on every branch.
  */
 function withProvenance(
 	acc: ScanAccumulator,
-	shape: Omit<BashScanResult, "operandPositions" | "substitutionKinds">,
+	shape: Omit<BashScanResult, "operandPositions" | "substitutionKinds" | "boundedSubstitutions">,
 ): BashScanResult {
-	return { ...shape, operandPositions: acc.operandPositions, substitutionKinds: acc.substitutionKinds };
+	return { ...shape, operandPositions: acc.operandPositions, substitutionKinds: acc.substitutionKinds, boundedSubstitutions: acc.boundedSubstitutions };
 }

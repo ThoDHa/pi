@@ -130,9 +130,16 @@
  * values including array elements, redirect destinations, cd and
  * pushd targets) and extracts operands from the path-like text those
  * positions carry, while substitution reads as the presence of an
- * expansion node anywhere in the parsed tree - one position-blind
+ * expansion node the EXT-40 bounded classification cannot clear
+ * anywhere in the parsed tree - one position-blind
  * traversal with no skip list - so every position bash expands in
- * (command names included) asks. Expansion results, runtime-assembled
+ * (command names included) asks unless the site's inner command gates
+ * clean through the same walk and its head classifies result-bounded;
+ * the allowance's residuals (a directory entry whose name itself
+ * traverses or symlinks, a repo rooted outside the allowed roots
+ * emitting ../ spellings) are recorded at the vocabulary constants in
+ * ./fence-ast/bash-scan.ts because closing them would need result
+ * inspection the scan cannot do. Expansion results, runtime-assembled
  * paths, and output feeding a later command stay invisible, and their
  * presence asks; alias-, function-, and PATH-resolution outcomes are
  * equally invisible (an alias hiding an invocation spelling is shell
@@ -1330,7 +1337,9 @@ export type { BashScanResult };
  * walk in ./fence-ast/bash-scan.ts (the lexical walker this export
  * once carried retired with the PISCOPE-2-2 swap). The exported shape
  * is the consumer contract: substitution is expansion-node presence
- * anywhere in the tree (one position-blind traversal), operands are
+ * the EXT-40 bounded classification cannot clear (one position-blind
+ * traversal; a proven-bounded command substitution does not floor and
+ * surfaces in boundedSubstitutions with its inner operands), operands are
  * argument pieces, executor payload words (the child shell's own word
  * split of a quoted payload at an executor shape), whole
  * file_redirect destinations, assignment and declaration values,
@@ -1342,12 +1351,23 @@ export type { BashScanResult };
  * flags), interposition reads
  * wrapper identities, envVector names an env-var-carried execution
  * vector assigned in any posture or carried by an env spelling, and
- * the bail flag is the parse's own health (ERROR trees). EXT-37 adds
+ * the bail flag is the parse's own health (ERROR trees). EXT-40 bounds
+ * the substitution floor: a command substitution whose inner command
+ * gates clean through the same walk and whose pipeline stages all
+ * classify into the result-bounded vocabulary (ls, find without exec
+ * or printf actions, git ls-files with no magic pathspec, basename,
+ * dirname, printf without byte-synthesis escapes, and the stdin
+ * filters grep/head/tail/sort/uniq/wc/cut behind a producer) floors
+ * nothing; the consumer resolves each such site's inner operands
+ * through the verdict core before the outer command's own operands.
+ * EXT-37 adds
  * the provenance record: operandPositions keys each operand to the
  * extraction position the walk read it from (interpreter payloads
  * recognized by the node -e / python -c / perl -e script-flag shape
  * included), substitutionKinds lists the expansion kinds behind the
- * flag, and envVectorPosture names the vector's posture, so every ask
+ * flag, boundedSubstitutions carries the proven-bounded sites' inner
+ * operands for the consumer's scope gate, and envVectorPosture names
+ * the vector's posture, so every ask
  * reason names its trigger class. The walk runs
  * on every call through the memoized parser (withBashParse releases
  * the tree on every path); a parser-unavailable load REJECTS rather
@@ -1356,7 +1376,7 @@ export type { BashScanResult };
  */
 export async function scanBashCommand(command: string): Promise<BashScanResult> {
 	if (typeof command !== "string") {
-		return { substitution: false, executor: false, bail: true, envVector: null, envVectorPosture: undefined, cdAsk: null, operands: [], operandPositions: {}, substitutionKinds: [], interposed: null };
+		return { substitution: false, executor: false, bail: true, envVector: null, envVectorPosture: undefined, cdAsk: null, operands: [], operandPositions: {}, substitutionKinds: [], boundedSubstitutions: [], interposed: null };
 	}
 	return runBashScan(command);
 }
@@ -1466,8 +1486,10 @@ export interface BashGateCall {
  * bearer and the resolution parity its operands rely on is unproven;
  * the grammar leg because the parsing walk's own vendored trust base
  * is unproven); a non-string command or session
- * cwd asks fail-closed; an AST walk whose tree carries substitution
- * asks (the walk cannot see expansion results); an ERROR-bearing parse
+ * cwd asks fail-closed; an AST walk whose tree carries an expansion the
+ * bounded classification cannot prove result-bounded asks (the EXT-40
+ * allowance: a proven-bounded command substitution does not ask, and
+ * each site's inner operands gate through the verdict core first); an ERROR-bearing parse
  * asks (the bail class is parse health); parser unavailability (a
  * load failure, a digest mismatch, or an expired init budget) asks
  * through the boundary below, never a silent allow; a cd/pushd naming
@@ -1550,6 +1572,26 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 		return askBash(scan.cdAsk);
 	}
 	const operandPositions = scan.operandPositions ?? {};
+	// The EXT-40 bounded-substitution allowance: each proven site's inner
+	// operands gate through the same verdict core as the outer command's,
+	// before it, so an out-of-scope inner operand asks with its own
+	// extraction provenance and the allowance never bypasses scope.
+	for (const site of scan.boundedSubstitutions ?? []) {
+		const sitePositions = site.operandPositions ?? {};
+		for (const operand of site.operands) {
+			const innerVerdict = bashOperandVerdict(
+				operand,
+				call.sessionCwd,
+				call.allowedRoots,
+				home,
+				effectiveSeal,
+				sitePositions[operand] ?? "a command argument",
+			);
+			if (innerVerdict.scope === "ask") {
+				return assembleGateDecision(call.toolName, innerVerdict, call.hasUI, call.approved);
+			}
+		}
+	}
 	for (const operand of scan.operands) {
 		const verdict = bashOperandVerdict(
 			operand,
