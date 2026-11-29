@@ -995,6 +995,54 @@ assert.equal(existsSync(defaultRemoverPath), false, "the default remover deletes
 absorbChildCompletions(absorbedDefaultRemover, staleRead);
 assert.equal(absorbedDefaultRemover.slots[0].status, "running", "the post-cleanup absorb reads the removed file as absent and mutates nothing");
 
+// The stale clean's read-to-unlink window: the provisioned child's exit
+// hook writes its fresh completion to the same derived path at an
+// arbitrary time, so a clean decision made from the stale read can fire
+// after the child's write has already landed. The interleaving fixture:
+// the injected reader observes the stale payload, and mid-clean the
+// child's fresh write replaces the file; the clean must re-read the
+// path immediately before removing, spare a file that changed, and
+// honor the fresh payload as the slot's own completion. At the pre-fix
+// code the remover destroyed the child's file and the entry fell to
+// the pid-liveness classification with no recorded result.
+const racePath = join(staleDir, "race-child.json");
+writeFileSync(racePath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: NOW + 50, pid: 777, procStartTime: 1 }), "utf8");
+const raceFreshPayload = { exitCode: 3, stopReason: "end", finishedAt: NOW + 90, pid: 4243, procStartTime: 555 };
+let raceReads = 0;
+const raceReader = (resultFile) => {
+	const observed = staleRead(resultFile);
+	if (raceReads++ === 0) writeFileSync(resultFile, JSON.stringify(raceFreshPayload), "utf8");
+	return observed;
+};
+const absorbedRace = absorbFixture("job-absorb-race", [{ slot: 0, agent: "worker", pid: 4243, resultFile: racePath }]);
+absorbedRace.slots[0].procStartTime = 555;
+const raceRemovals = [];
+absorbChildCompletions(absorbedRace, raceReader, (resultFile) => raceRemovals.push(resultFile));
+assert.deepEqual(raceRemovals, [], "a fresh write landing between the stale read and the clean is never destroyed");
+assert.equal(existsSync(racePath), true, "the child's fresh completion file survives the clean window");
+assert.deepEqual(staleRead(racePath), raceFreshPayload, "the surviving file carries the child's fresh payload");
+assert.equal(absorbedRace.slots[0].status, "done", "the re-read honors the child's fresh payload and closes the slot");
+assert.equal(absorbedRace.slots[0].exitCode, 3, "the honored payload's exit code lands on the slot");
+assert.equal(absorbedRace.settle?.source, "child", "the race-window settle is sourced from the child's fresh file");
+
+// The re-read can also observe the path gone dark: a null at the
+// re-read means the file vanished or is mid-write (the child's partial
+// payload parses as null), so the clean stands down entirely — the same
+// tolerance the malformed-read contract already gives an in-flight
+// write — and the next tick re-reads whatever the child finished.
+const midWritePath = join(staleDir, "midwrite-child.json");
+writeFileSync(midWritePath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: NOW + 50, pid: 777, procStartTime: 1 }), "utf8");
+let midWriteReads = 0;
+const midWriteReader = (resultFile) => (midWriteReads++ === 0 ? staleRead(resultFile) : null);
+const absorbedMidWrite = absorbFixture("job-absorb-midwrite", [{ slot: 0, agent: "worker", pid: 4243, resultFile: midWritePath }]);
+absorbedMidWrite.slots[0].procStartTime = 555;
+const midWriteRemovals = [];
+absorbChildCompletions(absorbedMidWrite, midWriteReader, (resultFile) => midWriteRemovals.push(resultFile));
+assert.deepEqual(midWriteRemovals, [], "a path gone dark at the re-read is not removed");
+assert.equal(absorbedMidWrite.slots[0].status, "running", "a null re-read leaves the slot running");
+assert.equal(absorbedMidWrite.settle, undefined, "a null re-read synthesizes no settle");
+assert.equal(existsSync(midWritePath), true, "a null re-read leaves the path untouched");
+
 // The liveness-source settle the dead-entry finalization writes survives
 // the file roundtrip: the extended source vocabulary must parse back or a
 // finalized dead entry would be dropped at the next read instead of
