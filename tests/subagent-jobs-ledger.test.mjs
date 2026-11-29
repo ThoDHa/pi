@@ -1,0 +1,546 @@
+#!/usr/bin/env node
+/**
+ * Unit suite for the session jobs ledger (extensions/subagent/jobs-ledger.ts).
+ * Plain node, no test framework:
+ *
+ *   node tests/subagent-jobs-ledger.test.mjs
+ *
+ * Covers the durable seam EXT-41 builds the reload-survivable job
+ * tracking on: the ledger schema (entries carrying the
+ * DetachedJobSnapshot identity fields plus per-slot pids, cwd, model,
+ * thinkingLevel, and the child completion-file path, a settle record
+ * with the result-summary payload, a collected flag, and the session
+ * identity stamp), the sidecar path derivation from the session file
+ * (`<sessionfile>.jobs.json`, undefined for the --no-session case),
+ * the three transition writes (creation, slot start, settle with the
+ * running-slot cascade mirroring detachedAgentNodes), the atomic write
+ * (temp file + rename, no temp residue, overwrite in place, parent
+ * directory created), the tolerant read (missing, corrupt, truncated,
+ * empty, and wrong-shape files read as absent; unknown fields ride
+ * along; entries with malformed recognized fields drop while valid
+ * siblings survive), prune-on-collection (only finalized-and-collected
+ * entries leave, the ledger stays bounded across simulated reloads),
+ * the injectable liveness classifier (live slots re-adopt, dead slots
+ * finalize, never-started slots produce no ghost row, settled entries
+ * settle by their record), and the ledger-entry -> DetachedJobSnapshot
+ * reconstruction the re-adoption path consumes.
+ */
+
+import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import {
+	appendLedgerEntry,
+	classifyLedgerEntries,
+	classifyLedgerEntry,
+	createJobsLedger,
+	defaultLivenessChecker,
+	deriveJobsLedgerPath,
+	JOBS_LEDGER_FILE_SUFFIX,
+	JOBS_LEDGER_VERSION,
+	ledgerEntryToDetachedSnapshot,
+	pruneCollectedEntries,
+	readJobsLedger,
+	recordLedgerSettle,
+	recordLedgerSlotStart,
+	writeJobsLedger,
+} from "../extensions/subagent/jobs-ledger.ts";
+
+const NOW = 1_000_000;
+const SESSION_FILE = join(mkdtempSync(join(tmpdir(), "jobs-ledger-session-")), "session.jsonl");
+
+// --- deriveJobsLedgerPath: sidecar beside the session file ---
+
+assert.equal(
+	deriveJobsLedgerPath("/home/user/.pi/agent/sessions/--home-u-proj--/abc123.jsonl"),
+	"/home/user/.pi/agent/sessions/--home-u-proj--/abc123.jsonl.jobs.json",
+	"the ledger is a sidecar beside the session file",
+);
+assert.ok(
+	deriveJobsLedgerPath("/sessions/abc.jsonl").endsWith(JOBS_LEDGER_FILE_SUFFIX),
+	"the suffix constant matches the derivation",
+);
+assert.equal(deriveJobsLedgerPath(undefined), undefined, "a --no-session run has no ledger path");
+assert.equal(deriveJobsLedgerPath(""), undefined, "an empty session file has no ledger path");
+
+// --- createJobsLedger + appendLedgerEntry: the creation transition ---
+
+const ledger = createJobsLedger(SESSION_FILE);
+assert.equal(ledger.version, JOBS_LEDGER_VERSION);
+assert.equal(ledger.sessionFile, SESSION_FILE);
+assert.deepEqual(ledger.entries, []);
+
+const job = appendLedgerEntry(ledger, {
+	id: "job-1",
+	mode: "parallel",
+	agentNames: ["worker", "scout"],
+	taskPreview: "map the auth module\nand the fence",
+	sessionFile: SESSION_FILE,
+	startedAt: NOW,
+});
+assert.equal(job.id, "job-1");
+assert.equal(job.mode, "parallel");
+assert.equal(job.status, "running");
+assert.deepEqual(job.agentNames, ["worker", "scout"]);
+assert.equal(job.taskPreview, "map the auth module\nand the fence");
+assert.equal(job.startedAt, NOW);
+assert.equal(job.sessionFile, SESSION_FILE, "every entry carries the session identity stamp");
+assert.deepEqual(job.slots, [], "a creation transition starts with no slots");
+assert.equal(job.collected, false);
+assert.equal(job.settle, undefined, "an unsettled entry carries no settle record");
+
+assert.throws(
+	() => appendLedgerEntry(ledger, { id: "job-1", mode: "single", agentNames: ["x"], taskPreview: "t", sessionFile: SESSION_FILE }),
+	/duplicate job id/,
+	"a duplicate job id is a wiring defect and throws",
+);
+
+const defaults = appendLedgerEntry(ledger, {
+	id: "job-2",
+	mode: "single",
+	agentNames: ["solo"],
+	taskPreview: "solo run",
+	sessionFile: SESSION_FILE,
+});
+assert.equal(typeof defaults.startedAt, "number", "startedAt defaults to now");
+
+// --- recordLedgerSlotStart: the slot-start transition ---
+
+const slot = recordLedgerSlotStart(job, {
+	slot: 0,
+	agent: "worker",
+	pid: 4242,
+	cwd: "/repo",
+	model: "claude-opus-4-6",
+	thinkingLevel: "high",
+	resultFile: "/tmp/jobs/job-1-slot0.json",
+	at: NOW + 10,
+});
+assert.equal(slot.slot, 0);
+assert.equal(slot.agent, "worker");
+assert.equal(slot.pid, 4242, "the child pid is recorded at spawn");
+assert.equal(slot.cwd, "/repo");
+assert.equal(slot.model, "claude-opus-4-6");
+assert.equal(slot.thinkingLevel, "high");
+assert.equal(slot.resultFile, "/tmp/jobs/job-1-slot0.json", "the child completion-file path rides the slot");
+assert.equal(slot.status, "running");
+assert.equal(slot.startedAt, NOW + 10);
+assert.equal(slot.finishedAt, undefined);
+assert.equal(slot.step, undefined, "parallel slots carry no chain step");
+assert.equal(slot.exitCode, undefined);
+assert.equal(slot.stopReason, undefined);
+
+const chainSlot = recordLedgerSlotStart(job, {
+	slot: 1,
+	agent: "scout",
+	step: 2,
+	pid: 4243,
+	at: NOW + 20,
+});
+assert.equal(chainSlot.step, 2, "chain slots carry the 1-based step");
+assert.equal(chainSlot.cwd, undefined, "absent optional fields leave no keys");
+
+assert.equal(
+	recordLedgerSlotStart(job, { slot: 0, agent: "worker", pid: 4242 }),
+	slot,
+	"a repeated slot start returns the existing node (startSlot's idempotence)",
+);
+assert.equal(job.slots.length, 2, "an upsert does not duplicate slot nodes");
+
+// --- recordLedgerSettle: the settle transition ---
+
+assert.throws(
+	() => recordLedgerSlotStart(job, { slot: 9, agent: "late", pid: 1 }),
+	/settled/,
+	"the throw precondition is checked before any state moves",
+);
+
+recordLedgerSettle(job, {
+	status: "done",
+	source: "parent",
+	resultSummary: "### [worker] completed\n\nok",
+	settledAt: NOW + 100,
+});
+assert.equal(job.settle?.status, "done");
+assert.equal(job.settle?.settledAt, NOW + 100);
+assert.equal(job.settle?.source, "parent");
+assert.equal(job.settle?.resultSummary, "### [worker] completed\n\nok");
+assert.equal(job.settle?.error, undefined);
+assert.equal(job.status, "done");
+assert.equal(job.finishedAt, NOW + 100);
+assert.equal(job.slots[0].status, "done", "a settled job's still-running slots cascade to the outcome");
+assert.equal(job.slots[0].finishedAt, NOW + 100);
+assert.equal(job.slots[1].status, "done");
+
+recordLedgerSettle(job, {
+	status: "failed",
+	source: "parent",
+	resultSummary: "late write",
+	settledAt: NOW + 200,
+});
+assert.equal(job.settle?.settledAt, NOW + 100, "settle is idempotent: exactly-once per entry");
+
+const failed = appendLedgerEntry(ledger, {
+	id: "job-3",
+	mode: "chain",
+	agentNames: ["solo"],
+	taskPreview: "chain run",
+	sessionFile: SESSION_FILE,
+	startedAt: NOW + 30,
+});
+recordLedgerSlotStart(failed, { slot: 0, agent: "solo", pid: 4244, at: NOW + 31 });
+recordLedgerSettle(failed, {
+	status: "failed",
+	source: "child",
+	resultSummary: "### [solo] failed (timeout)\n\nno output",
+	error: "child exited 1",
+	settledAt: NOW + 50,
+});
+assert.equal(failed.settle?.source, "child", "child-written settles carry the child source");
+assert.equal(failed.settle?.error, "child exited 1");
+assert.equal(failed.status, "failed");
+assert.equal(finishedSlotOf(failed).status, "done", "already-settled slots keep their own outcome through the cascade");
+
+function finishedSlotOf(entry) {
+	return entry.slots.find((candidate) => candidate.slot === 0);
+}
+
+// --- round-trip: what the writer serializes, the reader reconstructs ---
+
+const ledgerDir = mkdtempSync(join(tmpdir(), "jobs-ledger-files-"));
+const ledgerPath = join(ledgerDir, "session.jsonl.jobs.json");
+
+writeJobsLedger(ledgerPath, ledger);
+const readBack = readJobsLedger(ledgerPath);
+assert.ok(readBack, "a written ledger reads back");
+assert.deepEqual(readBack, ledger, "the reader reconstructs exactly what the writer serialized");
+assert.equal(readBack.version, JOBS_LEDGER_VERSION);
+assert.equal(readBack.sessionFile, SESSION_FILE);
+
+const residue = readdirSync(ledgerDir).filter((name) => name.endsWith(".tmp"));
+assert.deepEqual(residue, [], "an atomic write leaves no temp files behind");
+
+writeJobsLedger(ledgerPath, ledger);
+assert.deepEqual(readJobsLedger(ledgerPath), ledger, "a rewrite replaces the file in place");
+
+const nestedPath = join(ledgerDir, "nested", "dir", "session.jsonl.jobs.json");
+writeJobsLedger(nestedPath, createJobsLedger(SESSION_FILE));
+assert.ok(existsSync(nestedPath), "the writer creates a missing parent directory");
+
+const emptyLedgerPath = join(ledgerDir, "empty.jobs.json");
+writeJobsLedger(emptyLedgerPath, createJobsLedger(SESSION_FILE));
+assert.deepEqual(readJobsLedger(emptyLedgerPath), createJobsLedger(SESSION_FILE), "an empty ledger round-trips");
+
+// --- prune-on-collection: finalized entries leave, the ledger stays bounded ---
+
+const prunable = createJobsLedger(SESSION_FILE);
+const liveJob = appendLedgerEntry(prunable, {
+	id: "job-1",
+	mode: "single",
+	agentNames: ["a"],
+	taskPreview: "t",
+	sessionFile: SESSION_FILE,
+	startedAt: NOW,
+});
+recordLedgerSlotStart(liveJob, { slot: 0, agent: "a", pid: 101, at: NOW });
+const settledUncollected = appendLedgerEntry(prunable, {
+	id: "job-2",
+	mode: "single",
+	agentNames: ["b"],
+	taskPreview: "t",
+	sessionFile: SESSION_FILE,
+	startedAt: NOW,
+});
+recordLedgerSettle(settledUncollected, { status: "done", source: "parent", resultSummary: "r", settledAt: NOW + 1 });
+const settledCollected = appendLedgerEntry(prunable, {
+	id: "job-3",
+	mode: "single",
+	agentNames: ["c"],
+	taskPreview: "t",
+	sessionFile: SESSION_FILE,
+	startedAt: NOW,
+});
+recordLedgerSettle(settledCollected, { status: "done", source: "parent", resultSummary: "r", settledAt: NOW + 2 });
+settledCollected.collected = true;
+const collectedButUnsettled = appendLedgerEntry(prunable, {
+	id: "job-4",
+	mode: "single",
+	agentNames: ["d"],
+	taskPreview: "t",
+	sessionFile: SESSION_FILE,
+	startedAt: NOW,
+});
+collectedButUnsettled.collected = true;
+
+const pruned = pruneCollectedEntries(prunable);
+assert.deepEqual(
+	pruned.map((entry) => entry.id),
+	["job-3"],
+	"only finalized-and-collected entries prune",
+);
+assert.deepEqual(
+	prunable.entries.map((entry) => entry.id),
+	["job-1", "job-2", "job-4"],
+	"live, settled-uncollected, and collected-but-unsettled entries stay",
+);
+
+const prunablePath = join(ledgerDir, "prunable.jobs.json");
+for (let cycle = 0; cycle < 3; cycle++) {
+	writeJobsLedger(prunablePath, prunable);
+	const reloaded = readJobsLedger(prunablePath);
+	assert.ok(reloaded);
+	pruneCollectedEntries(reloaded);
+	assert.equal(reloaded.entries.length, 3, `reload cycle ${cycle} accumulates nothing`);
+}
+
+// --- liveness classification: live re-adopts, dead finalizes, no ghost rows ---
+
+const aliveMap = new Map([
+	[4242, true],
+	[4243, false],
+	[4244, false],
+]);
+const isAlive = (pid) => aliveMap.get(pid) === true;
+
+const live = classifyLedgerEntry(job, isAlive);
+assert.equal(live.klass, "live", "an entry with an alive slot pid re-adopts");
+assert.deepEqual(live.liveSlots, [0], "the live slot breakdown names the alive pid's slot");
+assert.deepEqual(live.deadSlots, [], "the cascade-settled entry is settled, its slots report through the breakdown");
+assert.equal(live.entry, job, "the classification carries its entry");
+
+const deadJob = appendLedgerEntry(createJobsLedger(SESSION_FILE), {
+	id: "job-9",
+	mode: "parallel",
+	agentNames: ["x", "y"],
+	taskPreview: "t",
+	sessionFile: SESSION_FILE,
+	startedAt: NOW,
+});
+recordLedgerSlotStart(deadJob, { slot: 0, agent: "x", pid: 4243, at: NOW });
+recordLedgerSlotStart(deadJob, { slot: 1, agent: "y", pid: 4244, at: NOW });
+const dead = classifyLedgerEntry(deadJob, isAlive);
+assert.equal(dead.klass, "dead", "an entry whose pids are all dead finalizes");
+assert.deepEqual(dead.deadSlots, [0, 1]);
+
+const ghostJob = appendLedgerEntry(createJobsLedger(SESSION_FILE), {
+	id: "job-10",
+	mode: "chain",
+	agentNames: ["x", "y"],
+	taskPreview: "t",
+	sessionFile: SESSION_FILE,
+	startedAt: NOW,
+});
+recordLedgerSlotStart(ghostJob, { slot: 0, agent: "x", pid: 4243, at: NOW });
+const ghost = classifyLedgerEntry(ghostJob, isAlive);
+assert.equal(ghost.klass, "dead", "no alive pid means nothing drives the job after restart");
+assert.deepEqual(ghost.deadSlots, [0]);
+assert.deepEqual(ghost.unstartedSlots, [1], "a never-started slot reports unstarted, not running");
+
+const bareJob = createJobsLedger(SESSION_FILE);
+appendLedgerEntry(bareJob, { id: "job-11", mode: "single", agentNames: ["x"], taskPreview: "t", sessionFile: SESSION_FILE, startedAt: NOW });
+const bare = classifyLedgerEntry(bareJob.entries[0], isAlive);
+assert.equal(bare.klass, "dead", "a job that never started a slot classifies dead");
+assert.deepEqual(bare.liveSlots, []);
+assert.deepEqual(bare.deadSlots, []);
+assert.deepEqual(bare.unstartedSlots, [], "a slot-less entry has no slot rows at all");
+
+const settledClass = classifyLedgerEntry(job, () => true);
+assert.equal(settledClass.klass, "settled", "a settle record classifies the entry settled regardless of pids");
+
+const classified = classifyLedgerEntries(
+	(() => {
+		const multi = createJobsLedger(SESSION_FILE);
+		multi.entries.push(job, deadJob.entries[0], ghostJob.entries[0]);
+		return multi;
+	})(),
+	isAlive,
+);
+assert.deepEqual(
+	classified.map((entry) => entry.klass),
+	["live", "dead", "dead"],
+	"classifyLedgerEntries maps the ledger in order",
+);
+
+assert.equal(defaultLivenessChecker(process.pid), true, "the production checker treats a live pid as alive");
+assert.equal(defaultLivenessChecker(4194305), false, "the production checker treats an impossible pid as dead");
+
+// --- ledgerEntryToDetachedSnapshot: the re-adoption reconstruction ---
+
+const snapshot = ledgerEntryToDetachedSnapshot(job);
+assert.deepEqual(snapshot, {
+	id: "job-1",
+	mode: "parallel",
+	status: "done",
+	agentNames: ["worker", "scout"],
+	taskPreview: "map the auth module\nand the fence",
+	startedAt: NOW,
+	finishedAt: NOW + 100,
+	agents: [
+		{
+			agent: "worker",
+			status: "done",
+			startedAt: NOW + 10,
+			finishedAt: NOW + 100,
+			cwd: "/repo",
+			model: "claude-opus-4-6",
+			thinkingLevel: "high",
+		},
+		{
+			agent: "scout",
+			step: 2,
+			status: "done",
+			startedAt: NOW + 20,
+			finishedAt: NOW + 100,
+		},
+	],
+}, "the reconstruction mirrors the DetachedJobSnapshot shape the strip renders");
+
+const freshSnapshot = ledgerEntryToDetachedSnapshot(
+	(() => {
+		const fresh = createJobsLedger(SESSION_FILE);
+		const entry = appendLedgerEntry(fresh, {
+			id: "job-12",
+			mode: "single",
+			agentNames: ["x"],
+			taskPreview: "t",
+			sessionFile: SESSION_FILE,
+			startedAt: NOW,
+		});
+		return entry;
+	})(),
+);
+assert.deepEqual(freshSnapshot.agents, [], "a job with no started slots reconstructs an empty agents array");
+assert.equal(freshSnapshot.finishedAt, undefined, "a running job reconstructs without finishedAt");
+
+// --- tolerant read: degradation, never a crash ---
+
+const tolerantDir = mkdtempSync(join(tmpdir(), "jobs-ledger-tolerant-"));
+const readCase = (name, content) => {
+	const path = join(tolerantDir, `${name}.jobs.json`);
+	if (content !== null) writeFileSync(path, content, "utf8");
+	const result = readJobsLedger(path);
+	assert.equal(result, null, `${name} reads as absent`);
+};
+
+readCase("missing", null);
+readCase("corrupt", "not json at all {{{");
+readCase("truncated", '{"version":1,"sessionFile":"/s.jsonl","entries":[{"id":"job-1"');
+readCase("empty-file", "");
+readCase("array-envelope", "[]");
+readCase("null-envelope", "null");
+readCase("entries-not-array", '{"version":1,"sessionFile":"/s.jsonl","entries":"nope"}');
+
+const tolerantPath = join(tolerantDir, "unknown-fields.jobs.json");
+writeFileSync(
+	tolerantPath,
+	JSON.stringify({
+		version: 2,
+		sessionFile: SESSION_FILE,
+		futureEnvelopeField: { experimental: true },
+		entries: [
+			{
+				id: "job-future",
+				mode: "single",
+				status: "running",
+				agentNames: ["x"],
+				taskPreview: "t",
+				startedAt: NOW,
+				sessionFile: SESSION_FILE,
+				collected: false,
+				futureEntryField: 42,
+				slots: [
+					{
+						slot: 0,
+						agent: "x",
+						status: "running",
+						startedAt: NOW,
+						pid: 4242,
+						futureSlotField: "kept",
+					},
+				],
+			},
+		],
+	}),
+	"utf8",
+);
+const future = readJobsLedger(tolerantPath);
+assert.ok(future, "an unknown-field future schema still reads");
+assert.equal(future.version, 2, "the envelope version rides through");
+assert.equal(future.entries.length, 1, "the recognizable entry survives");
+assert.equal(future.entries[0].futureEntryField, 42, "unknown entry fields ride through");
+assert.equal(future.entries[0].slots[0].futureSlotField, "kept", "unknown slot fields ride through");
+assert.equal(future.entries[0].slots[0].pid, 4242);
+assert.equal(future.entries[0].settle, undefined, "an absent settle stays absent on a foreign entry");
+
+const mixedPath = join(tolerantDir, "mixed.jobs.json");
+writeFileSync(
+	mixedPath,
+	JSON.stringify({
+		version: 1,
+		sessionFile: SESSION_FILE,
+		entries: [
+			{
+				id: "job-good",
+				mode: "single",
+				status: "running",
+				agentNames: ["x"],
+				taskPreview: "t",
+				startedAt: NOW,
+				sessionFile: SESSION_FILE,
+				collected: false,
+				slots: [],
+			},
+			{
+				id: "job-bad-mode",
+				mode: "burst",
+				status: "running",
+				agentNames: ["x"],
+				taskPreview: "t",
+				startedAt: NOW,
+				sessionFile: SESSION_FILE,
+				collected: false,
+				slots: [],
+			},
+			{
+				id: "job-bad-slot",
+				mode: "single",
+				status: "running",
+				agentNames: ["x"],
+				taskPreview: "t",
+				startedAt: NOW,
+				sessionFile: SESSION_FILE,
+				collected: false,
+				slots: [{ slot: "zero", agent: "x", status: "running", startedAt: NOW }],
+			},
+			{
+				id: "job-bad-settle",
+				mode: "single",
+				status: "done",
+				agentNames: ["x"],
+				taskPreview: "t",
+				startedAt: NOW,
+				sessionFile: SESSION_FILE,
+				collected: true,
+				slots: [],
+				settle: { status: "done", source: "psychic", resultSummary: "r", settledAt: NOW },
+			},
+			"not an entry",
+		],
+	}),
+	"utf8",
+);
+const mixed = readJobsLedger(mixedPath);
+assert.ok(mixed);
+assert.deepEqual(
+	mixed.entries.map((entry) => entry.id),
+	["job-good"],
+	"entries with malformed recognized fields drop while valid siblings survive",
+);
+
+rmSync(ledgerDir, { recursive: true, force: true });
+rmSync(tolerantDir, { recursive: true, force: true });
+rmSync(SESSION_FILE, { force: true });
+rmSync(SESSION_FILE.slice(0, SESSION_FILE.lastIndexOf("/")), { recursive: true, force: true });
+
+console.log("subagent-jobs-ledger: all assertions passed");
