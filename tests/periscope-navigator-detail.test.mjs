@@ -454,7 +454,7 @@ for (let index = 0; index < 2; index++) {
 	for (const field of ["step", "model", "thinking", "cwd", "duration"]) {
 		assert.equal(ledgerFields[field], liveFields[field], `the re-adopted agent's ${field} field matches the live dispatch's`);
 	}
-	assert.deepEqual(ledgerModel.resultText, liveModel.resultText, "a settled re-adopted agent renders the same result line as the live dispatch's");
+	assert.equal(ledgerModel.resultText, liveModel.resultText, "a settled re-adopted agent renders the same result line as the live dispatch's");
 	assert.deepEqual(ledgerModel.runWindow, liveModel.runWindow, "the t keybinding's run window derives from the ledger's recorded timing");
 	assert.deepEqual(ledgerModel.activity, [], "the ledger persists transitions only, so streamed activity stays off the re-adopted detail pane");
 	assert.deepEqual(ledgerModel.thinking, [], "streamed thinking stays off the re-adopted detail pane (transitions-only persistence)");

@@ -1139,7 +1139,6 @@ const treeWorkerResultFile = completionFilePathFor(treeLedgerPath, "job-41", 0);
 recordLedgerSlotStart(treeEntry, {
 	slot: 0,
 	agent: "worker",
-	step: undefined,
 	cwd: "/repo",
 	model: "claude-opus-4-6",
 	thinkingLevel: "high",
