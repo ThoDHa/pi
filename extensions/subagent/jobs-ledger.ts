@@ -250,6 +250,15 @@ function childCompletionMatchesSlot(completion: JobsLedgerChildCompletion, slot:
  * identity when both sides carry one, or no pid at all) is stale
  * residue of a prior occupant of the derived path: it is ignored and
  * removed, the slot stays running, and classification stays pid-driven.
+ * The removal itself re-reads the path immediately before unlinking:
+ * the provisioned child's exit write lands on this same path at an
+ * arbitrary time, so the payload the gate observed as stale may already
+ * be replaced when the clean fires. A re-read that now matches the slot
+ * consumes the child's fresh payload instead (the file stays, as any
+ * matched completion does); a re-read that reads null (the file
+ * vanished, or is the child's mid-write partial) stands the clean down,
+ * leaving the next absorb to re-read whatever the child finished; only
+ * a re-read that still fails the gate is removed.
  * An entry with any running slot, no slots, or an existing settle
  * record is left untouched (a parent settle always wins, and a partial
  * absorption has no authoritative outcome to record).
@@ -264,11 +273,16 @@ export function absorbChildCompletions(
 	let lastFinishedAt: number | undefined;
 	for (const slot of entry.slots) {
 		if (slot.status !== "running" || slot.resultFile === undefined) continue;
-		const completion = readCompletion(slot.resultFile);
+		let completion = readCompletion(slot.resultFile);
 		if (!completion) continue;
 		if (!childCompletionMatchesSlot(completion, slot)) {
-			removeCompletion(slot.resultFile);
-			continue;
+			const current = readCompletion(slot.resultFile);
+			if (!current) continue;
+			completion = current;
+			if (!childCompletionMatchesSlot(completion, slot)) {
+				removeCompletion(slot.resultFile);
+				continue;
+			}
 		}
 		slot.exitCode = completion.exitCode;
 		if (completion.stopReason !== undefined) slot.stopReason = completion.stopReason;

@@ -1021,8 +1021,9 @@ absorbChildCompletions(absorbedRace, raceReader, (resultFile) => raceRemovals.pu
 assert.deepEqual(raceRemovals, [], "a fresh write landing between the stale read and the clean is never destroyed");
 assert.equal(existsSync(racePath), true, "the child's fresh completion file survives the clean window");
 assert.deepEqual(staleRead(racePath), raceFreshPayload, "the surviving file carries the child's fresh payload");
-assert.equal(absorbedRace.slots[0].status, "done", "the re-read honors the child's fresh payload and closes the slot");
+assert.equal(absorbedRace.slots[0].status, "failed", "the honored fresh payload's nonzero exit closes the slot failed");
 assert.equal(absorbedRace.slots[0].exitCode, 3, "the honored payload's exit code lands on the slot");
+assert.equal(absorbedRace.settle?.status, "failed", "the race-window settle closes failed on the child's nonzero exit");
 assert.equal(absorbedRace.settle?.source, "child", "the race-window settle is sourced from the child's fresh file");
 
 // The re-read can also observe the path gone dark: a null at the
