@@ -91,6 +91,15 @@ export interface JobsLedgerSlot {
 	step?: number;
 	/** Child process pid recorded at spawn; absent until the slot starts a process. */
 	pid?: number;
+	/**
+	 * The child's kernel start identity at spawn (linux proc stat's
+	 * starttime tick count), recorded alongside the pid. Every ledger-pid
+	 * kill verifies against it before signaling: a mismatch means the pid
+	 * was recycled and names an unrelated process. Absent on platforms
+	 * without the proc filesystem and on entries older than the field;
+	 * the kill paths degrade per their own contracts in that case.
+	 */
+	procStartTime?: number;
 	/** Effective working directory of the child process. */
 	cwd?: string;
 	/** Resolved model id the slot runs with. */
@@ -374,15 +383,17 @@ export function recordLedgerSlotStart(entry: JobsLedgerEntry, seed: JobsLedgerSl
 }
 
 /**
- * Record the spawn pid on a slot node that slot start already created.
+ * Record the spawn pid on a slot node that slot start already created,
+ * with the child's kernel start identity when the platform exposes one.
  * Throws when the slot never started: a pid for an unstarted slot is a
  * wiring defect that would strand liveness classification, the same
  * discipline appendLedgerEntry applies to duplicate ids.
  */
-export function recordLedgerPid(entry: JobsLedgerEntry, slot: number, pid: number): void {
+export function recordLedgerPid(entry: JobsLedgerEntry, slot: number, pid: number, procStartTime?: number): void {
 	const node = entry.slots.find((candidate) => candidate.slot === slot);
 	if (!node) throw new Error(`recordLedgerPid: job ${entry.id} has no started slot ${slot}`);
 	node.pid = pid;
+	if (procStartTime !== undefined) node.procStartTime = procStartTime;
 }
 
 /**
@@ -512,6 +523,39 @@ export function defaultLivenessChecker(pid: number): boolean {
 	} catch (error) {
 		return isErrnoException(error) && error.code === "EPERM";
 	}
+}
+
+/** The starttime field's index in a proc stat tail, after the comm paren. */
+const PROC_STAT_STARTTIME_FIELD = 19;
+/** The largest pid linux can allocate; beyond it no process can exist. */
+const PROC_PID_CEILING = 16_777_216;
+
+/**
+ * Read a process's kernel start identity: the clock-tick count the
+ * kernel started it at (proc stat's starttime field on linux). The
+ * number is the identity recorded at spawn and verified before every
+ * ledger-pid kill, closing the pid-reuse hazard: a recycled pid holds
+ * the number but not the identity, and the mismatch spares the unrelated
+ * process. Three states drive three kill semantics: a number is the
+ * identity; null names no readable process (gone, or the read failed on
+ * the proc platform), where a kill attempt is the caught ESRCH no-op;
+ * undefined names a platform without the proc filesystem, the
+ * unverifiable case whose semantics each kill path defines for itself.
+ */
+export function readProcessStartTime(pid: number): number | null | undefined {
+	if (process.platform !== "linux") return undefined;
+	if (pid < 1 || pid >= PROC_PID_CEILING) return null;
+	let raw: string;
+	try {
+		raw = readFileSync(`/proc/${pid}/stat`, "utf8");
+	} catch {
+		return null;
+	}
+	const commClose = raw.lastIndexOf(")");
+	if (commClose === -1) return null;
+	const fields = raw.slice(commClose + 1).trim().split(" ");
+	const parsed = Number(fields[PROC_STAT_STARTTIME_FIELD]);
+	return Number.isFinite(parsed) ? parsed : null;
 }
 
 function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
@@ -687,6 +731,8 @@ function mergeLedgerSlot(disk: JobsLedgerSlot, memory: JobsLedgerSlot): JobsLedg
 	if (thinkingLevel !== undefined) merged.thinkingLevel = thinkingLevel;
 	const resultFile = memory.resultFile ?? disk.resultFile;
 	if (resultFile !== undefined) merged.resultFile = resultFile;
+	const procStartTime = memory.procStartTime ?? disk.procStartTime;
+	if (procStartTime !== undefined) merged.procStartTime = procStartTime;
 	const finishedAt = memory.finishedAt ?? disk.finishedAt;
 	if (finishedAt !== undefined) merged.finishedAt = finishedAt;
 	const exitCode = memory.exitCode ?? disk.exitCode;
@@ -828,6 +874,8 @@ function parseLedgerSlot(candidate: unknown): JobsLedgerSlot | null {
 	if (model !== undefined && typeof model !== "string") return null;
 	if (thinkingLevel !== undefined && typeof thinkingLevel !== "string") return null;
 	if (resultFile !== undefined && typeof resultFile !== "string") return null;
+	const procStartTime = candidate.procStartTime;
+	if (procStartTime !== undefined && typeof procStartTime !== "number") return null;
 	if (finishedAt !== undefined && typeof finishedAt !== "number") return null;
 	if (exitCode !== undefined && typeof exitCode !== "number") return null;
 	if (stopReason !== undefined && typeof stopReason !== "string") return null;
@@ -843,6 +891,7 @@ function parseLedgerSlot(candidate: unknown): JobsLedgerSlot | null {
 	if (model !== undefined) node.model = model;
 	if (thinkingLevel !== undefined) node.thinkingLevel = thinkingLevel;
 	if (resultFile !== undefined) node.resultFile = resultFile;
+	if (procStartTime !== undefined) node.procStartTime = procStartTime;
 	if (finishedAt !== undefined) node.finishedAt = finishedAt;
 	if (exitCode !== undefined) node.exitCode = exitCode;
 	if (stopReason !== undefined) node.stopReason = stopReason;

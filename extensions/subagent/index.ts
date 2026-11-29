@@ -93,6 +93,7 @@ import {
 	pruneCollectedEntries,
 	readChildCompletionFile,
 	readJobsLedger,
+	readProcessStartTime,
 	recordLedgerPid,
 	recordLedgerSettle,
 	recordLedgerSlotStart,
@@ -112,6 +113,15 @@ const JOBS_WAIT_MAX_TIMEOUT_S = 900;
 const JOB_ERROR_PREVIEW_CHARS = 200;
 const JOB_RESULT_CUSTOM_TYPE = "subagent-job-result";
 const FAILED_TASK_STOP_REASON = "timeout";
+// The watcher tick's two dead-finalize wordings. The dead arm's sentence
+// is a liveness fact its recheck verified; the bound arm's is not (the
+// pid may still probe alive: a parent-dead orphan still working, a
+// wedged child the dead parent can no longer kill, a recycled pid), so
+// it words the outcome honestly instead of borrowing the liveness claim.
+const TICK_DEAD_RESULT_SUMMARY = "child process no longer running; no result was recorded; check the board for any deposit";
+const TICK_DEAD_ERROR = "child process not alive at the watcher check";
+const TICK_BOUND_RESULT_SUMMARY = "run outlived the settle bound; outcome unknown; check the board for any deposit";
+const TICK_BOUND_ERROR = "run exceeded the settle bound without a settle record";
 // The completion-writer extension loaded into provisioned detached
 // children via -e, resolved beside this module the way workspace-fence
 // resolves its vendor assets: an absolute path, stable across any child
@@ -774,6 +784,16 @@ interface DetachedJob {
 	finishedAt?: number;
 	/** The settle record's rendered summary for a re-adopted job, whose per-slot outputs were never streamed into results. */
 	settledSummary?: string;
+	/**
+	 * True for a job rebuilt from the ledger at re-adoption. The watcher
+	 * tick's mandate is exactly these jobs: a provisioned child's
+	 * completion file lands before the close that triggers its own
+	 * closures' settle, so a tick that iterated live dispatches would
+	 * absorb their files first and replace the real summary with the
+	 * absorb shape. Live jobs settle end to end through their own
+	 * closures and never enter the tick's loop.
+	 */
+	adopted: boolean;
 	readonly done: Promise<void>;
 	readonly abort: AbortController;
 	readonly resolveDone: () => void;
@@ -794,6 +814,7 @@ function createDetachedJob(id: string, mode: DetachedJob["mode"], steps: Dispatc
 		results: [],
 		collected: false,
 		startedAt: Date.now(),
+		adopted: false,
 		done,
 		abort: new AbortController(),
 		resolveDone,
@@ -817,18 +838,28 @@ function readoptDetachedJob(entry: JobsLedgerEntry): DetachedJob {
 	const settle = entry.settle;
 	const abort = new AbortController();
 	const childPids = entry.slots
-		.map((slot) => slot.pid)
-		.filter((pid): pid is number => typeof pid === "number" && pid >= 1);
+		.map((slot) => ({ pid: slot.pid, procStartTime: slot.procStartTime }))
+		.filter((child): child is { pid: number; procStartTime?: number } => typeof child.pid === "number" && child.pid >= 1);
 	if (childPids.length > 0) {
 		// Bind the adopted controller to the recorded children: an abort
 		// (quit, new, fork, the process-exit backstop) must reach the real
 		// processes, not just a controller nothing observes. SIGTERM is the
 		// exit backstop's own best-effort convention; ESRCH from a child
-		// already gone is the expected no-op.
+		// already gone is the expected no-op. The recorded start identity
+		// decides before every signal: a mismatch means the pid was
+			// recycled and names an unrelated process, which the abort must
+		// not signal; a gone pid (unreadable) falls through to the caught
+			// ESRCH no-op; an unrecorded identity (entries older than the
+			// field, platforms without the proc filesystem) keeps today's
+		// kill-by-pid degrade rather than silently widening it.
 		abort.signal.addEventListener(
 			"abort",
 			() => {
-				for (const pid of childPids) {
+				for (const { pid, procStartTime } of childPids) {
+					if (procStartTime !== undefined) {
+						const current = readProcessStartTime(pid);
+						if (current !== null && current !== procStartTime) continue;
+					}
 					try {
 						process.kill(pid, "SIGTERM");
 					} catch {
@@ -848,6 +879,7 @@ function readoptDetachedJob(entry: JobsLedgerEntry): DetachedJob {
 		results: [],
 		collected: entry.collected,
 		startedAt: entry.startedAt,
+		adopted: true,
 		done,
 		abort,
 		resolveDone,
@@ -939,8 +971,14 @@ function recordLedgerSlotStartTransition(
 	withLedgerEntry(context, jobId, (entry) => recordLedgerSlotStart(entry, seed));
 }
 
-function recordLedgerPidTransition(context: JobsLedgerContext | undefined, jobId: string, slot: number, pid: number): void {
-	withLedgerEntry(context, jobId, (entry) => recordLedgerPid(entry, slot, pid));
+function recordLedgerPidTransition(
+	context: JobsLedgerContext | undefined,
+	jobId: string,
+	slot: number,
+	pid: number,
+	procStartTime?: number,
+): void {
+	withLedgerEntry(context, jobId, (entry) => recordLedgerPid(entry, slot, pid, procStartTime));
 }
 
 /**
@@ -1070,12 +1108,13 @@ async function runDetachedJob(
 		return node;
 	};
 	// The child pid surfaces synchronously at spawn and lands in the
-	// ledger slot node, the spawn fact liveness classification at
-	// re-adoption consumes; the snapshot node shape stays pid-free by
-	// design (the ledger is the durable seam, the snapshots stay the
+	// ledger slot node with its kernel start identity, the spawn facts
+	// liveness classification at re-adoption consumes and the kill paths
+	// verify against; the snapshot node shape stays pid-free by design
+	// (the ledger is the durable seam, the snapshots stay the
 	// live display shapes).
 	const recordSlotPid = (slot: number) => (pid: number) => {
-		recordLedgerPidTransition(ledgerContext, job.id, slot, pid);
+		recordLedgerPidTransition(ledgerContext, job.id, slot, pid, readProcessStartTime(pid));
 	};
 	const publishSlotUpdate = (slot: number, result: SingleResult) => {
 		mergeAgentUpdate(startSlot(slot), agentUpdateFromResult(result, steps[slot].cwd ?? defaultCwd, Date.now()));
@@ -1490,7 +1529,7 @@ export default function (pi: ExtensionAPI) {
 		const diskById = new Map(disk.entries.map((entry) => [entry.id, entry]));
 		let settled = false;
 		for (const job of jobs.values()) {
-			if (job.status !== "running") continue;
+			if (job.status !== "running" || !job.adopted) continue;
 			// The reload straddle's ownership rule: while another in-process
 			// registry still holds this job running, that instance's closures
 			// own the settle end to end, and a provisioned child's completion
@@ -1517,19 +1556,58 @@ export default function (pi: ExtensionAPI) {
 				continue;
 			}
 			const classification = classifyLedgerEntry(diskEntry, defaultLivenessChecker);
-			if (classification.klass === "dead" || settleBoundExceeded(diskEntry, Date.now(), SUBAGENT_HARD_TIMEOUT_MS)) {
+			if (classification.klass === "dead") {
 				recordLedgerSettle(contextEntry, {
 					status: "failed",
 					source: "liveness",
-					resultSummary: "child process no longer running; no result was recorded; check the board for any deposit",
-					error: "child process not alive at the watcher check",
+					resultSummary: TICK_DEAD_RESULT_SUMMARY,
+					error: TICK_DEAD_ERROR,
+				});
+				finishAdoptedJob(job, contextEntry);
+				settled = true;
+			} else if (settleBoundExceeded(diskEntry, Date.now(), SUBAGENT_HARD_TIMEOUT_MS)) {
+				terminateBoundExceededChildren(diskEntry);
+				recordLedgerSettle(contextEntry, {
+					status: "failed",
+					source: "liveness",
+					resultSummary: TICK_BOUND_RESULT_SUMMARY,
+					error: TICK_BOUND_ERROR,
 				});
 				finishAdoptedJob(job, contextEntry);
 				settled = true;
 			}
 		}
 		if (settled) persistJobsLedger(context);
+		// Stand down when the last adopted job settles: the tick's only
+			// remaining duty is the adopted registry, live dispatches never
+		// needed the watcher, and the next re-adoption re-arms at
+			// session_start. Every tick without a running adopted job lands
+			// here, so the disarm fires on the same tick that settled the
+			// last one.
+		if (!Array.from(jobs.values()).some((candidate) => candidate.adopted && candidate.status === "running")) {
+			disarmJobsWatcher();
+		}
 	};
+
+	/**
+	 * SIGTERM the children a bound-exceeded entry still holds, but only
+	 * ones the recorded start identity verifies as the originals: a
+	 * recycled pid names an unrelated process the bound must not signal,
+	 * a gone pid needs no signal, and an unrecorded identity cannot be
+	 * verified, so the conservative spare applies (the bound's kill is
+	 * additive, and its baseline is no kill at all).
+	 */
+	function terminateBoundExceededChildren(entry: JobsLedgerEntry): void {
+		for (const slot of entry.slots) {
+			if (slot.pid === undefined || slot.procStartTime === undefined) continue;
+			if (readProcessStartTime(slot.pid) !== slot.procStartTime) continue;
+			try {
+				process.kill(slot.pid, "SIGTERM");
+			} catch {
+				// The child is already dead; nothing to kill.
+			}
+		}
+	}
 
 	// The re-adoption path (reload and resume): read the session's ledger
 	// tolerantly, consume child completion files, classify by pid liveness,
