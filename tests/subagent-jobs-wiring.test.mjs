@@ -27,8 +27,17 @@
  *   survivors; new and fork still abort
  * - a --no-session ephemeral run keeps today's behavior and creates
  *   no ledger file
+ * - session_start reason reload and resume re-adopt live entries into the
+ *   jobs map and the shared snapshots with their original identity, bump
+ *   nextJobId past them, deliver settled-but-uncollected and
+ *   restart-completed entries exactly once, finalize dead entries out of
+ *   the ledger, keep today's clear for startup/new/fork, degrade
+ *   gracefully on absent or corrupt sidecars, never adopt
+ *   foreign-identity entries, and keep the process-exit backstop over a
+ *   re-adopted survivor
  */
 
+import { spawn } from "node:child_process";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -234,12 +243,36 @@ export async function load(url, context, next) {
 		}
 	}
 
+	// Fixture sidecars for the re-adoption scenarios the real flow cannot
+	// produce (dead entries, restart-completed children, foreign stamps):
+	// written in the exact schema the real transition writes produce.
+	function writeFileSyncDraft(sessionPath, ledgerObject) {
+		fs.writeFileSync(`${sessionPath}.jobs.json`, JSON.stringify(ledgerObject, null, "\t"), "utf8");
+	}
+
+	// A stub child run to completion, whose pid is then guaranteed dead: the
+	// deterministic dead-pid source for liveness fixtures.
+	function spawnQuickChild() {
+		return new Promise((resolve) => {
+			const child = spawn(process.execPath, [process.argv[1], "--mode", "json", "Task: quick exit"], {
+				stdio: ["ignore", "ignore", "ignore"],
+			});
+			child.on("exit", () => resolve(child.pid));
+		});
+	}
+
 	function resetSharedSnapshots() {
 		getSharedDispatchState().detachedJobs.length = 0;
 	}
 
 	// --- a detached dispatch records creation, slot start, and settle with per-slot pids ---
 
+	// The settle record's ledger lifecycle ends at its delivery (the collected
+	// mark prunes the entry on the same write), so its content is observed in
+	// the windows that exist: the running entry's identity fields mid-flight,
+	// the settled state through the shared snapshots, the pruned end state in
+	// the file, and the settle record's own content in the guarded-wake quit
+	// scenario below, where nothing prunes it.
 	resetSharedSnapshots();
 	const sessionA = path.join(fixtureDir, "session-a.jsonl");
 	const factoryA = loadFactory();
@@ -249,24 +282,32 @@ export async function load(url, context, next) {
 		(startedA.content?.[0]?.text ?? "").includes("job-1 started"),
 		true,
 	);
-	const entryA = await waitFor("the job-1 settle record", () => {
+	const entryA = await waitFor("the job-1 running entry with its slot pid", () => {
 		const entry = ledgerEntry(sessionA, "job-1");
-		return entry?.settle ? entry : null;
+		return entry?.slots?.[0]?.pid ? entry : null;
 	});
 	check("the ledger envelope is stamped with the session identity", readLedger(sessionA)?.sessionFile, sessionA);
 	check("the entry is stamped with the session identity", entryA.sessionFile, sessionA);
 	check("the entry carries the dispatch mode", entryA.mode, "single");
 	check("the entry carries the agent names", JSON.stringify(entryA.agentNames), JSON.stringify(["wiring-agent"]));
 	check("the entry carries the task preview", entryA.taskPreview.includes("wiring quick task"), true);
-	check("the entry closes done", entryA.status, "done");
-	check("the entry carries a finishedAt at settle", typeof entryA.finishedAt, "number");
 	check("the slot node exists (the slot-start transition landed)", entryA.slots.length >= 1, true);
 	check("the slot node names the agent", entryA.slots[0]?.agent, "wiring-agent");
-	check("the slot node closes done", entryA.slots[0]?.status, "done");
 	check("the slot node carries a real child pid", typeof entryA.slots[0]?.pid === "number" && entryA.slots[0].pid >= 1, true);
-	check("the settle record is sourced from the parent instance", entryA.settle?.source, "parent");
-	check("the settle record carries the result summary payload", (entryA.settle?.resultSummary ?? "").includes("wiring-stub output"), true);
-	check("the settle record names the agent in its summary", (entryA.settle?.resultSummary ?? "").includes("wiring-agent"), true);
+	await waitFor("the job-1 settle reaching the shared snapshots", () => {
+		const snap = getSharedDispatchState().detachedJobs.find((candidate) => candidate.id === "job-1");
+		return snap && snap.status !== "running" ? snap : null;
+	});
+	const settledSnapA = getSharedDispatchState().detachedJobs.find((candidate) => candidate.id === "job-1");
+	check("the settled snapshot closes done", settledSnapA?.status, "done");
+	check("the settled snapshot carries a finishedAt at settle", typeof settledSnapA?.finishedAt, "number");
+	check("the settled snapshot closes the slot done", settledSnapA?.agents?.[0]?.status, "done");
+	await waitFor("the delivered job-1 leaving the ledger", () => (readLedger(sessionA)?.entries?.length === 0 ? true : null));
+	check(
+		"the delivered job's settle record leaves the ledger pruned",
+		readLedger(sessionA)?.entries?.length,
+		0,
+	);
 
 	// --- quit aborts the child; the finally writes the settle while the wake is guarded dead ---
 
@@ -290,6 +331,7 @@ export async function load(url, context, next) {
 	check("the quit settle closes failed", settledB.settle.status, "failed");
 	check("the quit settle is sourced from the parent instance", settledB.settle.source, "parent");
 	check("the quit settle carries the abort error", (settledB.settle.error ?? "").includes("aborted"), true);
+	check("the quit settle's summary carries the failure text", (settledB.settle.resultSummary ?? "").includes("aborted"), true);
 	check("the abort cascades the running slot to failed", settledB.slots[0].status, "failed");
 	await waitFor("the hang child's death", () => (!pidAlive(pidB) ? true : null));
 	check("the guarded-dead wake sends no message while the finally still writes the settle", factoryB.messages.length, 0);
@@ -377,6 +419,362 @@ export async function load(url, context, next) {
 	check(
 		"the ephemeral run creates no ledger file",
 		ledgersAfter.every((name) => ledgersBefore.has(name)),
+		true,
+	);
+	// --- session-start re-adoption: a reload re-adopts the live job before any dispatch ---
+
+	// A fresh hang job survives its dispatch factory's reload; a new factory
+	// under the same session identity reads the ledger, re-adopts job-1 into
+	// the jobs map and the shared snapshots, and bumps nextJobId past it, so
+	// the next dispatch is job-2 and the sidecar never unions two jobs under
+	// one id. The re-adopted job's abort controller is not bound to the
+	// surviving child process (binding is later-subtask work), so this
+	// section stops the real child directly at its end.
+	resetSharedSnapshots();
+	const sessionR = path.join(fixtureDir, "session-readopt.jsonl");
+	const factoryR0 = loadFactory();
+	await dispatchDetached(factoryR0.tools, makeCtx(sessionR), "wiring-hang readopt task");
+	const entryR0 = await waitFor("the readopt fixture job's slot pid", () => {
+		const entry = ledgerEntry(sessionR, "job-1");
+		return entry?.slots?.[0]?.pid ? entry : null;
+	});
+	const pidR = entryR0.slots[0].pid;
+	await factoryR0.handlers.session_shutdown({ reason: "reload" });
+	const factoryR = loadFactory();
+	factoryR.handlers.session_start({ reason: "reload" }, makeCtx(sessionR));
+	const jobsToolR = factoryR.tools.jobs;
+	const statusR = await jobsToolR.execute("wiring-call", { action: "status" });
+	check("re-adoption lists the live job in jobs status", (statusR.content?.[0]?.text ?? "").includes("job-1 [running]"), true);
+	const adoptedSnapR = getSharedDispatchState().detachedJobs.find((candidate) => candidate.id === "job-1");
+	check("re-adoption upserts the live job into the shared snapshots", adoptedSnapR?.status, "running");
+	check("the re-adopted snapshot renders the started slot", adoptedSnapR?.agents?.[0]?.agent, "wiring-agent");
+	check("the re-adopted snapshot carries no row for a never-started slot", adoptedSnapR?.agents?.length, 1);
+	const adoptedLedgerR = readLedger(sessionR);
+	check(
+		"the adopted sidecar holds exactly the live entry",
+		JSON.stringify(adoptedLedgerR?.entries?.map((entry) => `${entry.id}:${entry.status}`)),
+		JSON.stringify(["job-1:running"]),
+	);
+	check("the re-adopted entry keeps its original slot pid in the ledger", adoptedLedgerR?.entries?.[0]?.slots?.[0]?.pid, pidR);
+	const dispatchedR = await dispatchDetached(factoryR.tools, makeCtx(sessionR), "wiring post-reload task");
+	check("the first post-reload dispatch takes job-2, not a colliding job-1", (dispatchedR.content?.[0]?.text ?? "").includes("job-2 started"), true);
+	await waitFor("the post-reload job's settle in the shared snapshots", () => {
+		const snap = getSharedDispatchState().detachedJobs.find((candidate) => candidate.id === "job-2");
+		return snap && snap.status !== "running" ? snap : null;
+	});
+	await waitFor("the delivered new job pruning from the ledger", () => {
+		const entries = readLedger(sessionR)?.entries ?? [];
+		return entries.length === 1 && entries[0].id === "job-1" ? entries : null;
+	});
+	const postReloadLedgerR = readLedger(sessionR);
+	check(
+		"the delivered new job leaves the ledger while the adopted running job stays",
+		JSON.stringify(postReloadLedgerR?.entries?.map((entry) => `${entry.id}:${entry.status}`)),
+		JSON.stringify(["job-1:running"]),
+	);
+	check("the adopted entry's pid survives the new job's full lifecycle", postReloadLedgerR?.entries?.[0]?.slots?.[0]?.pid, pidR);
+	await factoryR.handlers.session_shutdown({ reason: "quit" });
+
+	// --- resume re-adopts under the same reason-aware path ---
+
+	// The quit above aborted the re-adopted controller but not the real
+	// child, so the ledger still carries job-1 running and a resumed
+	// session re-adopts it. Killing the child afterwards settles the job
+	// through the original dispatching instance's closures.
+	resetSharedSnapshots();
+	const factoryRes = loadFactory();
+	factoryRes.handlers.session_start({ reason: "resume" }, makeCtx(sessionR));
+	const statusRes = await factoryRes.tools.jobs.execute("wiring-call", { action: "status" });
+	check("a resumed session re-adopts the still-running job", (statusRes.content?.[0]?.text ?? "").includes("job-1 [running]"), true);
+	check(
+		"a resumed session upserts the adopted snapshot",
+		getSharedDispatchState().detachedJobs.some((candidate) => candidate.id === "job-1"),
+		true,
+	);
+	const job1Status = JSON.parse(JSON.stringify(ledgerEntry(sessionR, "job-1")));
+	check("a resume with nothing to deliver leaves the live entry untouched", job1Status.collected, false);
+	process.kill(pidR, "SIGKILL");
+	await sleep(400);
+	await factoryRes.handlers.session_shutdown({ reason: "quit" });
+	await waitFor("the resumed fixture survivor's death", () => (!pidAlive(pidR) ? true : null));
+
+	// --- fresh-session reasons keep today's clear and never adopt ---
+
+	const freshSession = path.join(fixtureDir, "session-fresh.jsonl");
+	writeFileSyncDraft(freshSession, {
+		version: 1,
+		sessionFile: freshSession,
+		entries: [
+			{
+				id: "job-7",
+				mode: "single",
+				status: "running",
+				agentNames: ["wiring-agent"],
+				taskPreview: "fresh reason fixture",
+				startedAt: Date.now(),
+				sessionFile: freshSession,
+				slots: [{ slot: 0, agent: "wiring-agent", status: "running", startedAt: Date.now(), pid: process.pid }],
+				collected: false,
+			},
+		],
+	});
+	const freshBefore = fs.readFileSync(`${freshSession}.jobs.json`, "utf8");
+	for (const reason of ["startup", "new", "fork"]) {
+		resetSharedSnapshots();
+		const factoryF = loadFactory();
+		factoryF.handlers.session_start({ reason }, makeCtx(freshSession));
+		const statusF = await factoryF.tools.jobs.execute("wiring-call", { action: "status" });
+		check(
+			`a ${reason} start does not adopt ledger entries`,
+			(statusF.content?.[0]?.text ?? "").includes("No detached subagent jobs"),
+			true,
+		);
+		check(`a ${reason} start leaves the shared snapshots empty`, getSharedDispatchState().detachedJobs.length, 0);
+	}
+	check("a non-adopting start leaves the sidecar byte-identical", fs.readFileSync(`${freshSession}.jobs.json`, "utf8"), freshBefore);
+
+	// --- re-adoption finalizes dead entries out of the ledger ---
+
+	const deadSession = path.join(fixtureDir, "session-dead.jsonl");
+	const deadPid = await spawnQuickChild();
+	writeFileSyncDraft(deadSession, {
+		version: 1,
+		sessionFile: deadSession,
+		entries: [
+			{
+				id: "job-3",
+				mode: "single",
+				status: "running",
+				agentNames: ["wiring-agent"],
+				taskPreview: "dead entry fixture",
+				startedAt: Date.now(),
+				sessionFile: deadSession,
+				slots: [{ slot: 0, agent: "wiring-agent", status: "running", startedAt: Date.now(), pid: deadPid }],
+				collected: false,
+			},
+		],
+	});
+	resetSharedSnapshots();
+	const factoryDead = loadFactory();
+	factoryDead.handlers.session_start({ reason: "reload" }, makeCtx(deadSession));
+	const statusDead = await factoryDead.tools.jobs.execute("wiring-call", { action: "status" });
+	check("a dead entry is not re-adopted into jobs status", (statusDead.content?.[0]?.text ?? "").includes("job-3"), false);
+	check(
+		"a dead entry never enters the shared snapshots",
+		getSharedDispatchState().detachedJobs.some((candidate) => candidate.id === "job-3"),
+		false,
+	);
+	check("a dead entry sends no completion message", factoryDead.messages.length, 0);
+	await waitFor("the dead entry's removal from the ledger", () => (readLedger(deadSession)?.entries?.length === 0 ? true : null));
+
+	// --- a restart-completed child delivers through re-adoption, not the dead path ---
+
+	const restartSession = path.join(fixtureDir, "session-restart-completed.jsonl");
+	const restartPid = await spawnQuickChild();
+	const resultFile = path.join(fixtureDir, "restart-completion.json");
+	fs.writeFileSync(
+		resultFile,
+		JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: Date.now() }),
+		"utf8",
+	);
+	writeFileSyncDraft(restartSession, {
+		version: 1,
+		sessionFile: restartSession,
+		entries: [
+			{
+				id: "job-4",
+				mode: "single",
+				status: "running",
+				agentNames: ["wiring-agent"],
+				taskPreview: "restart-completed fixture",
+				startedAt: Date.now(),
+				sessionFile: restartSession,
+				slots: [{ slot: 0, agent: "wiring-agent", status: "running", startedAt: Date.now(), pid: restartPid, resultFile }],
+				collected: false,
+			},
+		],
+	});
+	resetSharedSnapshots();
+	const factoryRestart = loadFactory();
+	factoryRestart.handlers.session_start({ reason: "resume" }, makeCtx(restartSession));
+	await waitFor("the restart-completed delivery", () => (factoryRestart.messages.length > 0 ? factoryRestart.messages : null));
+	check("the restart-completed job delivers exactly one completion message", factoryRestart.messages.length, 1);
+	check(
+		"the delivery rides the job-result custom type",
+		factoryRestart.messages[0]?.message?.customType,
+		"subagent-job-result",
+	);
+	check(
+		"the delivery reports the job completed",
+		(factoryRestart.messages[0]?.message?.content ?? "").includes("job-4") && (factoryRestart.messages[0]?.message?.content ?? "").includes("completed"),
+		true,
+	);
+	check(
+		"the completion message wakes the session with a triggered turn",
+		factoryRestart.messages[0]?.options?.triggerTurn,
+		true,
+	);
+	const statusRestart = await factoryRestart.tools.jobs.execute("wiring-call", { action: "status" });
+	check(
+		"the delivered job shows as collected in jobs status",
+		(statusRestart.content?.[0]?.text ?? "").includes("collected"),
+		true,
+	);
+	await waitFor("the restart-completed entry's pruning", () => (readLedger(restartSession)?.entries?.length === 0 ? true : null));
+	factoryRestart.handlers.session_start({ reason: "resume" }, makeCtx(restartSession));
+	await sleep(200);
+	check("a second re-adoption over the cleaned ledger re-delivers nothing", factoryRestart.messages.length, 1);
+
+	// --- settled-but-uncollected entries deliver exactly once on re-adoption ---
+
+	// The durable state a crash between the settle write and the delivery's
+	// collected mark leaves behind: a settle record with collected false.
+	// Hand-built as a fixture because the real flow now closes that window
+	// immediately (the delivery marks the ledger collected and the entry
+	// prunes on the same write).
+	resetSharedSnapshots();
+	const settledSession = path.join(fixtureDir, "session-settled.jsonl");
+	const settledDeadPid = await spawnQuickChild();
+	writeFileSyncDraft(settledSession, {
+		version: 1,
+		sessionFile: settledSession,
+		entries: [
+			{
+				id: "job-5",
+				mode: "single",
+				status: "done",
+				agentNames: ["wiring-agent"],
+				taskPreview: "settled-uncollected fixture",
+				startedAt: Date.now(),
+				finishedAt: Date.now(),
+				sessionFile: settledSession,
+				slots: [
+					{
+						slot: 0,
+						agent: "wiring-agent",
+						status: "done",
+						startedAt: Date.now(),
+						finishedAt: Date.now(),
+						pid: settledDeadPid,
+					},
+				],
+				collected: false,
+				settle: {
+					status: "done",
+					settledAt: Date.now(),
+					source: "parent",
+					resultSummary: "### [wiring-agent] completed\n\nsettled-fixture output",
+				},
+			},
+		],
+	});
+	const factoryDeliver = loadFactory();
+	factoryDeliver.handlers.session_start({ reason: "reload" }, makeCtx(settledSession));
+	await waitFor("the settled-uncollected delivery", () => (factoryDeliver.messages.length > 0 ? factoryDeliver.messages : null));
+	check("a settled-uncollected entry delivers exactly one message", factoryDeliver.messages.length, 1);
+	check(
+		"the delivered message carries the persisted result summary",
+		(factoryDeliver.messages[0]?.message?.content ?? "").includes("settled-fixture output"),
+		true,
+	);
+	const statusDeliver = await factoryDeliver.tools.jobs.execute("wiring-call", { action: "status" });
+	check(
+		"the delivered settled job shows as collected in jobs status",
+		(statusDeliver.content?.[0]?.text ?? "").includes("collected"),
+		true,
+	);
+	await waitFor("the delivered entry's pruning", () => (readLedger(settledSession)?.entries?.length === 0 ? true : null));
+	factoryDeliver.handlers.session_start({ reason: "reload" }, makeCtx(settledSession));
+	await sleep(200);
+	check("the delivered entry never re-delivers on a later reload", factoryDeliver.messages.length, 1);
+
+	// --- re-adoption degrades gracefully on absent and corrupt ledgers ---
+
+	for (const [label, sidecarBody] of [
+		["no ledger file", undefined],
+		["a corrupt ledger file", "{not json at all"],
+	]) {
+		const degradeSession = path.join(fixtureDir, `session-degrade-${label.replace(/[^a-z]+/g, "-")}.jsonl`);
+		if (sidecarBody !== undefined) fs.writeFileSync(`${degradeSession}.jobs.json`, sidecarBody, "utf8");
+		resetSharedSnapshots();
+		const factoryDegrade = loadFactory();
+		factoryDegrade.handlers.session_start({ reason: "reload" }, makeCtx(degradeSession));
+		const statusDegrade = await factoryDegrade.tools.jobs.execute("wiring-call", { action: "status" });
+		check(
+			`re-adoption over ${label} degrades to the fresh-session clear`,
+			(statusDegrade.content?.[0]?.text ?? "").includes("No detached subagent jobs"),
+			true,
+		);
+	}
+
+	// --- foreign-identity entries never re-adopt ---
+
+	const foreignSession = path.join(fixtureDir, "session-foreign.jsonl");
+	writeFileSyncDraft(foreignSession, {
+		version: 1,
+		sessionFile: foreignSession,
+		entries: [
+			{
+				id: "job-8",
+				mode: "single",
+				status: "running",
+				agentNames: ["wiring-agent"],
+				taskPreview: "foreign stamp fixture",
+				startedAt: Date.now(),
+				sessionFile: "/some/other/session.jsonl",
+				slots: [{ slot: 0, agent: "wiring-agent", status: "running", startedAt: Date.now(), pid: process.pid }],
+				collected: false,
+			},
+		],
+	});
+	resetSharedSnapshots();
+	const factoryForeign = loadFactory();
+	factoryForeign.handlers.session_start({ reason: "reload" }, makeCtx(foreignSession));
+	const statusForeign = await factoryForeign.tools.jobs.execute("wiring-call", { action: "status" });
+	check(
+		"an entry stamped for another session is not re-adopted",
+		(statusForeign.content?.[0]?.text ?? "").includes("job-8"),
+		false,
+	);
+
+	// --- the exit backstop still covers a running survivor after a reload ---
+
+	// The extension's process-exit listener is captured from the live
+	// listener list and invoked directly: process.emit("exit") would end the
+	// suite, but calling the handler must still abort every registered
+	// running job, which is the guarantee the retained registry membership
+	// exists to keep. The prompt-temp module registers its own exit listener
+	// first, so the registry handler is identified by its closure source.
+	const exitListener = process.listeners("exit").find((candidate) => candidate.toString().includes("activeJobRegistries"));
+	check("the extension registered a process-exit listener", typeof exitListener, "function");
+	resetSharedSnapshots();
+	const sessionExit = path.join(fixtureDir, "session-exit-backstop.jsonl");
+	const factoryExit = loadFactory();
+	await dispatchDetached(factoryExit.tools, makeCtx(sessionExit), "wiring-hang exit task");
+	const entryExit = await waitFor("the exit-backstop job's slot pid", () => {
+		const entry = ledgerEntry(sessionExit, "job-1");
+		return entry?.slots?.[0]?.pid ? entry : null;
+	});
+	const pidExit = entryExit.slots[0].pid;
+	await factoryExit.handlers.session_shutdown({ reason: "reload" });
+	const factoryExit2 = loadFactory();
+	factoryExit2.handlers.session_start({ reason: "reload" }, makeCtx(sessionExit));
+	check("the re-adopted survivor is running before the exit handler runs", pidAlive(pidExit), true);
+	if (exitListener) exitListener();
+	const settledExit = await waitFor("the exit-backstop settle record", () => ledgerEntry(sessionExit, "job-1")?.settle ?? null);
+	check("the process-exit handler aborts the re-adopted session's survivor", settledExit.status, "failed");
+	await waitFor("the exit-backstop child's death", () => (!pidAlive(pidExit) ? true : null));
+
+	// --- the settle path retires the registry once nothing runs (structural pin) ---
+
+	// Memory-retention retirement has no behavioral surface to observe (the
+	// exit handler only aborts running jobs either way), so the wiring
+	// obligation is pinned structurally here, the same way the module-load
+	// suite pins the spawn site's composition call.
+	const indexSource = fs.readFileSync(new URL("../extensions/subagent/index.ts", import.meta.url), "utf8");
+	check(
+		"the settle finish path retires the registry from the exit-handler set",
+		indexSource.includes("retireRegistryIfQuiesced()"),
 		true,
 	);
 

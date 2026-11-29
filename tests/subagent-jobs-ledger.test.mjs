@@ -34,10 +34,11 @@
  */
 
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+	absorbChildCompletions,
 	appendLedgerEntry,
 	classifyLedgerEntries,
 	classifyLedgerEntry,
@@ -708,6 +709,143 @@ const roundTrippedSibling = convergedFromDisk.entries.find((entry) => entry.id =
 assert.ok(roundTrippedSibling);
 assert.ok(roundTrippedSibling.settle, "the sibling's settle record survives a stale writer's merge-write against the file");
 assert.equal(roundTrippedSibling.slots[0].pid, 111, "the sibling's pid survives the merge-write roundtrip");
+
+// --- absorbChildCompletions: consume-before-classify for restart-completed children ---
+
+// A restart-completed child leaves the exact shape classification misroutes:
+// dead pid, a completion file on the slot's resultFile, no settle record.
+// The absorb step consumes the files into slot terminal states before
+// classify runs, so the entry routes to the settled class and delivers
+// instead of being finalized as dead.
+const absorbDir = join(ledgerDir, "absorb");
+mkdirSync(absorbDir, { recursive: true });
+
+function absorbFixture(id, slots) {
+	const ledger = createJobsLedger(SESSION_FILE);
+	const entry = appendLedgerEntry(ledger, {
+		id,
+		mode: slots.length > 1 ? "parallel" : "single",
+		agentNames: slots.map((slot) => slot.agent),
+		taskPreview: "absorb fixture",
+		sessionFile: SESSION_FILE,
+		startedAt: NOW,
+	});
+	for (const slot of slots) recordLedgerSlotStart(entry, { at: NOW, ...slot });
+	return entry;
+}
+
+const doneFilePath = join(absorbDir, "done-child.json");
+writeFileSync(doneFilePath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: NOW + 50 }), "utf8");
+const absorbedDone = absorbFixture("job-absorb-done", [{ slot: 0, agent: "worker", pid: 4243, resultFile: doneFilePath }]);
+absorbChildCompletions(absorbedDone, (resultFile) => {
+	try {
+		return JSON.parse(readFileSync(resultFile, "utf8"));
+	} catch {
+		return null;
+	}
+});
+assert.equal(absorbedDone.slots[0].status, "done", "an absorbed zero-exit completion closes the slot done");
+assert.equal(absorbedDone.slots[0].exitCode, 0, "the absorbed exit code lands on the slot");
+assert.equal(absorbedDone.slots[0].stopReason, "end", "the absorbed stop reason lands on the slot");
+assert.equal(absorbedDone.slots[0].finishedAt, NOW + 50, "the absorbed finish time lands on the slot");
+assert.ok(absorbedDone.settle, "a fully absorbed entry synthesizes the settle record");
+assert.equal(absorbedDone.settle?.status, "done", "the synthesized settle closes done");
+assert.equal(absorbedDone.settle?.source, "child", "the synthesized settle is sourced from the child completion file");
+assert.equal(absorbedDone.settle?.settledAt, NOW + 50, "the synthesized settle stamps the child's finish time");
+assert.ok(absorbedDone.settle?.resultSummary.includes("worker"), "the synthesized settle summary names the agent");
+assert.equal(absorbedDone.finishedAt, NOW + 50, "the synthesized settle closes the entry's finishedAt");
+assert.equal(
+	classifyLedgerEntry(absorbedDone, () => false).klass,
+	"settled",
+	"the restart-completed entry classifies settled, not dead, after the absorb",
+);
+
+const failedFilePath = join(absorbDir, "failed-child.json");
+writeFileSync(failedFilePath, JSON.stringify({ exitCode: 1, stopReason: "error", finishedAt: NOW + 60 }), "utf8");
+const absorbedFailed = absorbFixture("job-absorb-failed", [{ slot: 0, agent: "worker", pid: 4243, resultFile: failedFilePath }]);
+absorbChildCompletions(absorbedFailed, (resultFile) => {
+	try {
+		return JSON.parse(readFileSync(resultFile, "utf8"));
+	} catch {
+		return null;
+	}
+});
+assert.equal(absorbedFailed.slots[0].status, "failed", "a nonzero-exit completion closes the slot failed");
+assert.equal(absorbedFailed.settle?.status, "failed", "the synthesized settle closes failed");
+
+const abortedFilePath = join(absorbDir, "aborted-child.json");
+writeFileSync(abortedFilePath, JSON.stringify({ exitCode: 0, stopReason: "aborted", finishedAt: NOW + 70 }), "utf8");
+const absorbedAborted = absorbFixture("job-absorb-aborted", [{ slot: 0, agent: "worker", pid: 4243, resultFile: abortedFilePath }]);
+absorbChildCompletions(absorbedAborted, () => ({ exitCode: 0, stopReason: "aborted" }));
+assert.equal(absorbedAborted.settle?.status, "failed", "an aborted stop reason closes the synthesized settle failed");
+
+// A partially absorbed parallel job has no authoritative outcome: one slot
+// closed by its file, one still running with no file, so no settle is
+// synthesized and classification stays pid-driven.
+const partialPath = join(absorbDir, "partial-child.json");
+writeFileSync(partialPath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: NOW + 80 }), "utf8");
+const absorbedPartial = absorbFixture("job-absorb-partial", [
+	{ slot: 0, agent: "worker", pid: 4243, resultFile: partialPath },
+	{ slot: 1, agent: "scout", pid: 4243 },
+]);
+absorbChildCompletions(absorbedPartial, () => ({ exitCode: 0, stopReason: "end", finishedAt: NOW + 80 }));
+assert.equal(absorbedPartial.slots[0].status, "done", "the slot with a completion file absorbs its outcome");
+assert.equal(absorbedPartial.slots[1].status, "running", "the slot without a completion file stays running");
+assert.equal(absorbedPartial.settle, undefined, "a partially absorbed entry synthesizes no settle");
+assert.equal(
+	classifyLedgerEntry(absorbedPartial, () => false).klass,
+	"dead",
+	"the partially absorbed entry stays pid-driven for classification",
+);
+
+// Absorb is a no-op where no completion file exists and on already-settled
+// entries; a missing or malformed file degrades to no mutation.
+const noFileEntry = absorbFixture("job-absorb-nofile", [{ slot: 0, agent: "worker", pid: 4243, resultFile: join(absorbDir, "absent.json") }]);
+absorbChildCompletions(noFileEntry, () => null);
+assert.equal(noFileEntry.slots[0].status, "running", "an unreadable completion file mutates nothing");
+assert.equal(noFileEntry.settle, undefined, "an unreadable completion file synthesizes no settle");
+const noResultFileEntry = absorbFixture("job-absorb-nopath", [{ slot: 0, agent: "worker", pid: 4243 }]);
+absorbChildCompletions(noResultFileEntry, () => ({ exitCode: 0 }));
+assert.equal(noResultFileEntry.settle, undefined, "a slot without a resultFile is never absorbed");
+const alreadySettled = absorbFixture("job-absorb-settled", [{ slot: 0, agent: "worker", pid: 4243, resultFile: doneFilePath }]);
+recordLedgerSettle(alreadySettled, { status: "failed", source: "parent", resultSummary: "parent saw it first", settledAt: NOW + 10 });
+absorbChildCompletions(alreadySettled, () => ({ exitCode: 0, stopReason: "end", finishedAt: NOW + 50 }));
+assert.equal(alreadySettled.settle?.source, "parent", "an existing settle record is never replaced by an absorb");
+assert.equal(alreadySettled.slots[0].status, "failed", "a settled entry's cascade state is untouched by an absorb");
+
+// The liveness-source settle the dead-entry finalization writes survives
+// the file roundtrip: the extended source vocabulary must parse back or a
+// finalized dead entry would be dropped at the next read instead of
+// staying pruned.
+const livenessLedger = createJobsLedger(SESSION_FILE);
+const livenessEntry = appendLedgerEntry(livenessLedger, {
+	id: "job-liveness",
+	mode: "single",
+	agentNames: ["worker"],
+	taskPreview: "t",
+	sessionFile: SESSION_FILE,
+	startedAt: NOW,
+});
+recordLedgerSlotStart(livenessEntry, { slot: 0, agent: "worker", pid: 4244, at: NOW });
+recordLedgerSettle(livenessEntry, {
+	status: "failed",
+	source: "liveness",
+	resultSummary: "child process no longer running at re-adoption; no result was recorded",
+	settledAt: NOW + 90,
+	error: "child process not alive at re-adoption",
+});
+livenessEntry.collected = true;
+const livenessPath = join(ledgerDir, "liveness.jobs.json");
+writeJobsLedger(livenessPath, livenessLedger);
+const livenessRoundTrip = readJobsLedger(livenessPath);
+assert.ok(livenessRoundTrip);
+assert.equal(livenessRoundTrip.entries.length, 1, "the liveness-settled entry survives the roundtrip");
+assert.equal(livenessRoundTrip.entries[0].settle?.source, "liveness", "the liveness source parses back");
+assert.equal(livenessRoundTrip.entries[0].settle?.status, "failed", "the liveness settle closes failed");
+assert.deepEqual(pruneCollectedEntries(livenessRoundTrip).map((entry) => entry.id), ["job-liveness"], "the finalized dead entry prunes");
+
+rmSync(absorbDir, { recursive: true, force: true });
+rmSync(livenessPath, { force: true });
 
 rmSync(ledgerDir, { recursive: true, force: true });
 rmSync(tolerantDir, { recursive: true, force: true });
