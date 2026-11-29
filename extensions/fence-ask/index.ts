@@ -35,6 +35,13 @@
  * Yes branch (unit 1-2): this entry never records grants, because a
  * child-ask ruling belongs to the ledger's child-ask source and never
  * composes into another process's silent scope (the settled reading b).
+ *
+ * The prompt here keeps its two-choice shape (EXT-35): this select is
+ * the serving loop's own ruling surface, not a reuse of the fence's
+ * interactive ask, so the fence's "Yes, always" choice does not land
+ * here and a child-ask ruling persists nothing into the machine-local
+ * overlay; a persisted widening is the parent's own interactive ask's
+ * decision, never a side effect of ruling on a child's forwarded ask.
  */
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";

@@ -133,6 +133,7 @@ import cwdScopeGate, {
 	FENCE_CONFIG_FILE,
 	FENCE_DISABLE_ENV,
 	FENCE_LOCAL_CONFIG_FILE,
+	FENCE_ASK_CHOICES,
 	GATED_BASH_TOOLS,
 	GATED_PATH_TOOLS,
 	RELEASE_DIGEST_PINS,
@@ -150,10 +151,13 @@ import cwdScopeGate, {
 	kernelStyleResolve,
 	lexicalResolvePath,
 	loadFenceConfigRoots,
+	mergeIntoLocalOverlay,
 	normalizeToolInputPath,
 	parseExtraRoots,
 	parseFenceConfig,
+	pinFenceLocalOverlayPath,
 	resetFenceExtraRoots,
+	resetFenceLocalOverlayPath,
 	resetGrammarSeal,
 	resetSessionSeal,
 	resolveRunningRelease,
@@ -5404,6 +5408,236 @@ check("the grammar seal memoizes to a single evaluation", sessionGrammarSealStat
 		JSON.stringify((await scanBashCommand(`cat $\"/etc/passwd\"`)).operands),
 		JSON.stringify(["/etc/passwd"]),
 	);
+}
+
+// --- EXT-35: the persisting third option ("Yes, always") ------------
+// The fence's interactive ask gains "Yes, always": the answer passes
+// the call and records the parent-own grant exactly as plain Yes does,
+// and additionally persists the granted directory into the
+// machine-local overlay through mergeIntoLocalOverlay, so the next
+// session's fresh loader admits the directory without a new ask. The
+// merge is atomic (temp-file rename), preserves unknown keys and
+// existing entries verbatim, and only ever adds dual forms. A failed
+// write fails safe: the session grant stands, the console carries a
+// warning, the session never crashes. Every pin drives a TEMP overlay
+// path (pinFenceLocalOverlayPath); the live overlay file is never
+// touched. The channel-forwarded ask keeps its two-choice shape: the
+// serving loop's select is its own call, not a reuse of this one, so
+// the always-choice exists only here (the EXT-35 board decision).
+
+const persistFixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "fence-persist-"));
+try {
+	const overlayPath = path.join(persistFixtureRoot, "workspace-fence.local.json");
+	const configSeedPath = path.join(persistFixtureRoot, "workspace-fence.config.json");
+	const persistCwd = path.join(persistFixtureRoot, "project");
+	const realDir = path.join(persistFixtureRoot, "real-dir");
+	fs.mkdirSync(persistCwd, { recursive: true });
+	fs.mkdirSync(realDir);
+	const linkDir = path.join(persistFixtureRoot, "link-dir");
+	fs.symlinkSync(realDir, linkDir, "dir");
+	fs.writeFileSync(configSeedPath, JSON.stringify({ extraRoots: [] }));
+
+	// helper pins: the merge writer itself
+	mergeIntoLocalOverlay(overlayPath, [linkDir], persistFixtureRoot);
+	const firstWrite = JSON.parse(fs.readFileSync(overlayPath, "utf-8"));
+	check(
+		"the merge writes the dual forms of the granted root",
+		JSON.stringify(firstWrite.extraRoots),
+		JSON.stringify([linkDir, realDir]),
+	);
+
+	fs.writeFileSync(
+		overlayPath,
+		JSON.stringify({ extraRoots: ["~/seeded", "/malformed-entry:", 42, ""], futureNotes: { keep: "me" } }),
+	);
+	mergeIntoLocalOverlay(overlayPath, [linkDir], persistFixtureRoot);
+	const preserved = JSON.parse(fs.readFileSync(overlayPath, "utf-8"));
+	check(
+		"the merge preserves unknown keys through the round-trip",
+		JSON.stringify(preserved.futureNotes),
+		JSON.stringify({ keep: "me" }),
+	);
+	check(
+		"the merge keeps every existing entry verbatim ahead of the insert",
+		JSON.stringify(preserved.extraRoots.slice(0, 4)),
+		JSON.stringify(["~/seeded", "/malformed-entry:", 42, ""]),
+	);
+	check(
+		"the merge appends the uncovered dual forms after the preserved entries",
+		JSON.stringify(preserved.extraRoots.slice(4)),
+		JSON.stringify([linkDir, realDir]),
+	);
+	mergeIntoLocalOverlay(overlayPath, [linkDir], persistFixtureRoot);
+	check(
+		"a re-merge of a covered root adds nothing",
+		JSON.parse(fs.readFileSync(overlayPath, "utf-8")).extraRoots.length,
+		6,
+	);
+
+	fs.writeFileSync(overlayPath, JSON.stringify({ extraRoots: ["~/seeded"] }));
+	mergeIntoLocalOverlay(overlayPath, [path.join(persistFixtureRoot, "seeded")], persistFixtureRoot);
+	check(
+		"an existing tilde entry covers its absolute spelling",
+		JSON.parse(fs.readFileSync(overlayPath, "utf-8")).extraRoots.length,
+		1,
+	);
+
+	fs.writeFileSync(overlayPath, JSON.stringify({ extraRoots: "broken", note: "keep" }));
+	mergeIntoLocalOverlay(overlayPath, [realDir], persistFixtureRoot);
+	const repaired = JSON.parse(fs.readFileSync(overlayPath, "utf-8"));
+	check(
+		"a non-array extraRoots is replaced by the merged array",
+		JSON.stringify(repaired.extraRoots),
+		JSON.stringify([realDir]),
+	);
+	check("the replacement still preserves unknown keys", repaired.note, "keep");
+
+	fs.writeFileSync(overlayPath, "{not json");
+	let corruptThrew = null;
+	try {
+		mergeIntoLocalOverlay(overlayPath, [realDir], persistFixtureRoot);
+	} catch (error) {
+		corruptThrew = error;
+	}
+	check("a corrupt overlay refuses the merge instead of clobbering it", corruptThrew instanceof Error, true);
+	checkContains("the corrupt-overlay error names the file", corruptThrew?.message ?? "", overlayPath);
+	check("the corrupt overlay is left untouched", fs.readFileSync(overlayPath, "utf-8"), "{not json");
+
+	fs.writeFileSync(overlayPath, JSON.stringify(["an array, not an object"]));
+	let shapeThrew = null;
+	try {
+		mergeIntoLocalOverlay(overlayPath, [realDir], persistFixtureRoot);
+	} catch (error) {
+		shapeThrew = error;
+	}
+	check("a non-object overlay document refuses the merge", shapeThrew instanceof Error, true);
+	check(
+		"the non-object overlay document is left untouched",
+		fs.readFileSync(overlayPath, "utf-8"),
+		JSON.stringify(["an array, not an object"]),
+	);
+
+	fs.writeFileSync(overlayPath, JSON.stringify({ extraRoots: ["/seeded-root"] }));
+	const foreignRoot = path.join(persistFixtureRoot, "foreign");
+	let readerCalls = 0;
+	const racingIo = {
+		readText: (readPath) => {
+			readerCalls += 1;
+			const current = fs.readFileSync(readPath, "utf-8");
+			if (readerCalls === 2) {
+				// the hostile blind writer: it read before our snapshot and
+				// lands its rename after it, the interleaving that loses roots
+				const document = JSON.parse(current);
+				document.extraRoots.push(foreignRoot);
+				fs.writeFileSync(readPath, `${JSON.stringify(document, null, 2)}\n`);
+			}
+			return fs.readFileSync(readPath, "utf-8");
+		},
+	};
+	mergeIntoLocalOverlay(overlayPath, [realDir], persistFixtureRoot, racingIo);
+	const raced = JSON.parse(fs.readFileSync(overlayPath, "utf-8"));
+	check("the concurrent writer's root survives the race", raced.extraRoots.includes(foreignRoot), true);
+	check("our root survives the race", raced.extraRoots.includes(realDir), true);
+	check("the pre-existing root survives the race", raced.extraRoots.includes("/seeded-root"), true);
+
+	// factory pins: the always branch end to end, every write on the
+	// pinned TEMP overlay
+	pinFenceLocalOverlayPath(overlayPath);
+	fs.rmSync(overlayPath, { force: true });
+	resetFenceAskState();
+	const persistRegistered = [];
+	cwdScopeGate({ on(name, cb) {
+		persistRegistered.push(cb);
+	} });
+	const persistHandler = persistRegistered[0];
+	const selections = [];
+	const ctxRecording = (choice) => ({
+		cwd: persistCwd,
+		hasUI: true,
+		ui: {
+			select: async (title, options) => {
+				selections.push(options);
+				return choice;
+			},
+		},
+	});
+	const alwaysOutcome = await persistHandler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		ctxRecording("Yes, always"),
+	);
+	check("the always choice passes the call like a Yes", alwaysOutcome, undefined);
+	check(
+		"the ask offers exactly the three choices",
+		JSON.stringify(selections.at(-1)),
+		JSON.stringify(["Yes", "Yes, always", "No"]),
+	);
+	check(
+		"the always choice records the parent-own grant like a Yes",
+		JSON.stringify(parentGrantedDirectories()),
+		JSON.stringify(["/etc"]),
+	);
+	check(
+		"the always choice persists the granted directory into the overlay",
+		JSON.parse(fs.readFileSync(overlayPath, "utf-8")).extraRoots.includes("/etc"),
+		true,
+	);
+	check(
+		"a fresh loader admits the persisted grant",
+		loadFenceConfigRoots(configSeedPath, overlayPath, os.homedir()).includes("/etc"),
+		true,
+	);
+
+	fs.rmSync(overlayPath, { force: true });
+	resetFenceAskState();
+	const yesOutcome = await persistHandler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		ctxRecording("Yes"),
+	);
+	check("the plain Yes still passes", yesOutcome, undefined);
+	check(
+		"the plain Yes still records the session grant",
+		JSON.stringify(parentGrantedDirectories()),
+		JSON.stringify(["/etc"]),
+	);
+	check("the plain Yes never writes the overlay", fs.existsSync(overlayPath), false);
+
+	resetFenceAskState();
+	const noOutcome = await persistHandler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		ctxRecording("No"),
+	);
+	check("the No answer still blocks", noOutcome && noOutcome.block, true);
+	check("a No answer records nothing", parentGrantedDirectories().length, 0);
+	check("a No answer never writes the overlay", fs.existsSync(overlayPath), false);
+
+	const blockerDir = path.join(persistFixtureRoot, "overlay-blocker");
+	fs.mkdirSync(blockerDir);
+	pinFenceLocalOverlayPath(blockerDir);
+	resetFenceAskState();
+	const warnings = [];
+	const originalWarn = console.warn;
+	console.warn = (message) => warnings.push(String(message));
+	let unsafeOutcome;
+	try {
+		unsafeOutcome = await persistHandler(
+			{ toolName: "read", input: { path: "/etc/passwd" } },
+			ctxRecording("Yes, always"),
+		);
+	} finally {
+		console.warn = originalWarn;
+	}
+	check("a failed overlay write still passes the call (fail-safe)", unsafeOutcome, undefined);
+	check(
+		"a failed overlay write still records the session grant",
+		JSON.stringify(parentGrantedDirectories()),
+		JSON.stringify(["/etc"]),
+	);
+	check("a failed overlay write warns instead of crashing", warnings.length > 0, true);
+	checkContains("the warning names the always choice", warnings.join("\n"), "Yes, always");
+} finally {
+	resetFenceLocalOverlayPath();
+	resetFenceAskState();
+	fs.rmSync(persistFixtureRoot, { recursive: true, force: true });
 }
 
 const passed = total - failed;

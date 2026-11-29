@@ -20,8 +20,12 @@
  * the session runs ungated (the sanctioned off-switch; the export
  * surface and every import route stay intact). In-scope verdicts pass through untouched and
  * prompt nothing. An out-of-scope verdict in a UI session (ctx.hasUI)
- * asks via ctx.ui.select Yes/No, the permission-gate precedent; any
- * answer other than Yes blocks with a reason naming the tool, the
+ * asks via ctx.ui.select with the three choices FENCE_ASK_CHOICES
+ * (["Yes", "Yes, always", "No"], the permission-gate precedent
+ * extended): plain Yes passes; "Yes, always" passes AND persists the
+ * grant into the machine-local overlay (mergeIntoLocalOverlay, so the
+ * next session's fresh loader admits the directory without a new
+ * ask); any other answer blocks with a reason naming the tool, the
  * resolved path, and the policy, and every ask reason names its
  * trigger class (EXT-37): the bash pass renders each operand's
  * extraction position, the substitution bias's expansion kinds, and
@@ -286,9 +290,21 @@
  * memo session lag): the remedy is a session restart, which picks the
  * new union up at the fresh session's first gated verdict.
  *
+ * The interactive ask writes the overlay in the other direction
+ * (EXT-35): a "Yes, always" answer merges the granted directory into
+ * the overlay through mergeIntoLocalOverlay, an atomic temp-rename
+ * merge that preserves unknown keys and existing entries verbatim and
+ * only ever adds dual forms, so each directory widening is a
+ * deliberate one-time-ever decision recorded in the reviewable
+ * machine-local file. A merge that cannot complete (a corrupt
+ * overlay, or a concurrent writer that keeps winning the rename race)
+ * fails safe: the session grant stands, a console warning carries the
+ * reason, and the session never crashes.
+ *
  * Unit 1-2 adds the runtime-grant producer side: an approved
  * out-of-scope ask records a parent-own grant into the fence-ask
- * ledger (recordParentOwnGrant at the interactive Yes branch), keyed
+ * ledger (recordParentOwnGrant at the interactive Yes and
+ * Yes-always branch), keyed
  * from the ask's escaping candidate per the fence-ask grant-key
  * contract. The subagent extension's spawn site composes those grants
  * into every dispatched child's PISCOPE_EXTRA_ROOTS, so a child's
@@ -319,7 +335,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
@@ -665,6 +681,193 @@ export function loadFenceConfigRoots(
 	return mergeRoots(
 		readFenceRootsFile(configPath, FENCE_CONFIG_FILE, false, home),
 		readFenceRootsFile(overlayPath, FENCE_LOCAL_CONFIG_FILE, true, home),
+	);
+}
+
+/**
+ * Bound on the concurrent-writer merge loop: each attempt re-reads the
+ * overlay, merges union-only, re-reads once more to confirm the file
+ * stood still between the merge and the rename, and retries from the
+ * fresh content when a concurrent writer moved it. A writer that
+ * keeps landing inside the window exhausts the attempts and the
+ * caller's fail-safe warning reports the give-up.
+ */
+export const FENCE_OVERLAY_MERGE_ATTEMPTS = 5;
+
+/**
+ * Injectable fs seam for mergeIntoLocalOverlay, so suites can
+ * interleave a concurrent writer between the merge's reads and writes
+ * without touching a real overlay path. Omitted members use the real
+ * filesystem: readText returns null for an absent file; writeAtomic
+ * writes a temp file beside the target and renames it over the
+ * target, the atomic-rename write an overlay reader can never observe
+ * torn.
+ */
+export interface FenceOverlayMergeIo {
+	/** Read the overlay text; null when the file is absent. */
+	readText?: (filePath: string) => string | null;
+	/** Replace the overlay's content atomically. */
+	writeAtomic?: (filePath: string, text: string) => void;
+}
+
+/**
+ * The overlay path the interactive always branch persists through:
+ * the module directory's untracked overlay by default. Suites re-pin
+ * it with pinFenceLocalOverlayPath so a test-driven always choice
+ * writes a fixture path, never the live file;
+ * resetFenceLocalOverlayPath restores the default.
+ */
+let pinnedLocalOverlayPath: string | null = null;
+
+/** The overlay path the always branch persists through (see above). */
+export function fenceLocalOverlayPath(): string {
+	if (pinnedLocalOverlayPath !== null) return pinnedLocalOverlayPath;
+	return path.join(path.dirname(fileURLToPath(import.meta.url)), FENCE_LOCAL_CONFIG_FILE);
+}
+
+/** Point the always branch's persistence at a suite fixture path. */
+export function pinFenceLocalOverlayPath(overlayPath: string): void {
+	pinnedLocalOverlayPath = overlayPath;
+}
+
+/** Restore the default overlay path after a pinFenceLocalOverlayPath. */
+export function resetFenceLocalOverlayPath(): void {
+	pinnedLocalOverlayPath = null;
+}
+
+/**
+ * Parse the overlay text for a merge, {} for an absent file. A corrupt
+ * or non-object document throws: the merge refuses to build on
+ * unreadable state rather than blind-overwrite it, because an
+ * overwrite would silently destroy whatever the user meant the file
+ * to carry. The factory's boundary catch turns the throw into the
+ * fail-safe warning.
+ */
+function overlayDocumentForMerge(filePath: string, text: string | null): Record<string, unknown> {
+	if (text === null) return {};
+	let document: unknown;
+	try {
+		document = JSON.parse(text);
+	} catch {
+		throw new Error(`cannot merge into ${filePath}: not valid JSON; repair or remove the file, then re-answer the ask`);
+	}
+	if (typeof document !== "object" || document === null || Array.isArray(document)) {
+		throw new Error(`cannot merge into ${filePath}: top level is not a JSON object; repair or remove the file, then re-answer the ask`);
+	}
+	return document as Record<string, unknown>;
+}
+
+/**
+ * The identity forms of one overlay entry for union comparison: the
+ * tilde-expanded literal plus its realpath, so a tilde spelling, an
+ * absolute spelling, and either name of a symlinked directory all
+ * cover each other. Relative entries return empty: they contribute
+ * nothing at load time (parseFenceConfig drops them) and cover
+ * nothing here.
+ */
+function overlayEntryForms(entry: string, home: string): string[] {
+	const expanded = expandTilde(entry, home);
+	if (!path.isAbsolute(expanded)) return [];
+	const forms = [expanded];
+	const real = realpathOrNull(expanded);
+	if (real !== null && real !== expanded) forms.push(real);
+	return forms;
+}
+
+/**
+ * The requested roots' forms the overlay does not already carry, in
+ * dual-form order (each root's literal before its realpath). Existing
+ * entries cover through their own forms; a non-array extraRoots
+ * covers nothing, and the merge replaces it with the merged array,
+ * losing no root because a malformed shape never carried one.
+ */
+function uncoveredOverlayForms(
+	document: Record<string, unknown>,
+	roots: string[],
+	home: string,
+): string[] {
+	const existing = Array.isArray(document.extraRoots) ? document.extraRoots : [];
+	const covered = new Set<string>();
+	for (const entry of existing) {
+		if (typeof entry !== "string" || entry.length === 0) continue;
+		for (const form of overlayEntryForms(entry, home)) covered.add(form);
+	}
+	const uncovered: string[] = [];
+	const appended = new Set<string>();
+	for (const root of roots) {
+		if (typeof root !== "string" || root.length === 0) continue;
+		for (const form of overlayEntryForms(root, home)) {
+			if (covered.has(form) || appended.has(form)) continue;
+			appended.add(form);
+			uncovered.push(form);
+		}
+	}
+	return uncovered;
+}
+
+/**
+ * Merge roots into the machine-local overlay (EXT-35, the always
+ * branch's writer): union-only (existing entries and unknown keys are
+ * preserved verbatim and nothing is ever removed), dual-form (each
+ * root's literal plus its realpath when they differ), and atomic (the
+ * result lands through a temp-file rename, so a concurrent reader
+ * never observes a torn file). The loop is the last-writer-merge
+ * answer to concurrent overlay writers: each attempt reads the
+ * current file, computes the uncovered forms, re-reads to confirm the
+ * file stood still between the read and the rename, and retries from
+ * the fresh content when a concurrent writer moved it, so two writers
+ * racing end with both roots present instead of the loser's write
+ * being clobbered. A file that keeps changing exhausts
+ * FENCE_OVERLAY_MERGE_ATTEMPTS and throws; a corrupt overlay throws
+ * without touching it; the caller's boundary catch turns both into
+ * the fail-safe warning. Idempotent: a root the union already carries
+ * (by either form) writes nothing. `home` expands tilde entries for
+ * coverage comparison only; stored text keeps the file's own
+ * spellings. `io` injects the fs seam for suites.
+ */
+export function mergeIntoLocalOverlay(
+	overlayPath: string,
+	roots: string[],
+	home: string = os.homedir(),
+	io: FenceOverlayMergeIo = {},
+): void {
+	const readText =
+		io.readText ??
+		((filePath: string): string | null => {
+			try {
+				return fs.readFileSync(filePath, "utf-8");
+			} catch {
+				return null;
+			}
+		});
+	const writeAtomic =
+		io.writeAtomic ??
+		((filePath: string, text: string): void => {
+			const tempPath = `${filePath}.${randomUUID()}.tmp`;
+			try {
+				fs.writeFileSync(tempPath, text, "utf-8");
+				fs.renameSync(tempPath, filePath);
+			} catch (error) {
+				fs.rmSync(tempPath, { force: true });
+				throw error;
+			}
+		});
+	let written: string | null = null;
+	for (let attempt = 0; attempt < FENCE_OVERLAY_MERGE_ATTEMPTS; attempt += 1) {
+		const text = readText(overlayPath);
+		if (written !== null && text === written) return;
+		const document = overlayDocumentForMerge(overlayPath, text);
+		const uncovered = uncoveredOverlayForms(document, roots, home);
+		if (uncovered.length === 0) return;
+		const existing = Array.isArray(document.extraRoots) ? document.extraRoots : [];
+		document.extraRoots = [...existing, ...uncovered];
+		const candidate = `${JSON.stringify(document, null, 2)}\n`;
+		if (readText(overlayPath) !== text) continue;
+		writeAtomic(overlayPath, candidate);
+		written = candidate;
+	}
+	throw new Error(
+		`gave up merging into ${overlayPath} after ${FENCE_OVERLAY_MERGE_ATTEMPTS} attempts: the file keeps changing under concurrent writers`,
 	);
 }
 
@@ -1721,6 +1924,21 @@ export async function forwardHeadlessAsk(call: HeadlessForwardCall): Promise<Hea
 }
 
 /**
+ * The ctx.ui.select choices for an out-of-scope ask (EXT-35): plain
+ * Yes passes and records the session grant; "Yes, always"
+ * additionally persists the grant into the machine-local overlay so
+ * future sessions admit the directory without a new ask; No (and any
+ * other answer) blocks. The channel-forwarded child provenance prompt
+ * keeps its own two-choice select (fence-ask/index.ts): it does not
+ * reuse this one, and a child-ask ruling persists nothing by the
+ * ledger's reading-b contract.
+ */
+export const FENCE_ASK_CHOICE_YES = "Yes";
+export const FENCE_ASK_CHOICE_ALWAYS = "Yes, always";
+export const FENCE_ASK_CHOICE_NO = "No";
+export const FENCE_ASK_CHOICES = [FENCE_ASK_CHOICE_YES, FENCE_ASK_CHOICE_ALWAYS, FENCE_ASK_CHOICE_NO];
+
+/**
  * The extension entry point pi's loader requires (the permission-gate
  * shape): register one tool_call handler that maps the decision data
  * onto the live session. Bash calls dispatch to the bash decider, every
@@ -1729,8 +1947,14 @@ export async function forwardHeadlessAsk(call: HeadlessForwardCall): Promise<Hea
  * tracked config, optional local overlay, PISCOPE_EXTRA_ROOTS), the
  * allowed roots rebuild per call so a moved session cwd is honored,
  * and the seal stays omitted so the real release seal evaluates
- * exactly once per session. Prompt answers other than Yes are
- * refusals: the user is never tricked into approval by a stale dialog.
+ * exactly once per session. Prompt answers other than Yes and
+ * "Yes, always" are refusals: the user is never tricked into approval
+ * by a stale dialog. "Yes, always" additionally persists the granted
+ * directory into the machine-local overlay through
+ * mergeIntoLocalOverlay over fenceLocalOverlayPath, and a persistence
+ * failure warns without touching the session grant (fail-safe); an
+ * ask without an escaping candidate (degraded seal, unusable input)
+ * has nothing to persist, so its always answer behaves as plain Yes.
  * The FENCE_DISABLE environment variable (FENCE_DISABLE_ENV), when set
  * to any non-empty value at registration, swaps the armed handler for
  * an inert no-op: every tool_call returns undefined without consulting
@@ -1768,9 +1992,22 @@ export default function (pi: ExtensionAPI) {
 			}
 			return { block: true, reason: decision.reason };
 		}
-		const choice = await ctx.ui.select(decision.title, ["Yes", "No"]);
-		if (choice !== "Yes") return { block: true, reason: decision.denyReason };
-		if (decision.action === "ask") recordParentOwnGrant(decision.grantCandidate);
+		const choice = await ctx.ui.select(decision.title, FENCE_ASK_CHOICES);
+		if (choice !== FENCE_ASK_CHOICE_YES && choice !== FENCE_ASK_CHOICE_ALWAYS) {
+			return { block: true, reason: decision.denyReason };
+		}
+		if (decision.action === "ask") {
+			const granted = recordParentOwnGrant(decision.grantCandidate);
+			if (choice === FENCE_ASK_CHOICE_ALWAYS && granted !== null) {
+				try {
+					mergeIntoLocalOverlay(fenceLocalOverlayPath(), [granted]);
+				} catch (error) {
+					console.warn(
+						`workspace-fence: the "Yes, always" grant for ${granted} was not persisted (${error instanceof Error ? error.message : String(error)}); the grant still applies to this session only`,
+					);
+				}
+			}
+		}
 		return undefined;
 	});
 }

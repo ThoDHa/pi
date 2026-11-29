@@ -31,7 +31,15 @@ matter:
 An interactive Yes on an out-of-scope ask records a parent-own grant
 into the grant ledger; that grant is what later dispatched children
 inherit. A child's forwarded-ask grant never composes into any other
-process's silent scope.
+process's silent scope. The ask offers a third choice, "Yes, always":
+it passes and records the session grant exactly like plain Yes and
+additionally merges the granted directory into the machine-local
+overlay (an atomic temp-rename write that preserves unknown keys and
+existing entries and only ever adds roots), so the next session
+admits the directory without a new ask; a failed merge warns and
+leaves the session grant intact. The channel-forwarded prompt (child
+provenance) keeps its two-choice shape: it is the serving loop's own
+select, not a reuse of this one.
 
 ## Configuration
 
@@ -39,6 +47,8 @@ process's silent scope.
   default extra roots.
 - `extensions/workspace-fence.local.json`: the optional untracked
   overlay for machine-dependent roots; its absence is the normal case.
+  A "Yes, always" answer on an out-of-scope ask merges the granted
+  directory into this file.
 - `PISCOPE_EXTRA_ROOTS`: colon-separated absolute paths appended to the
   union.
 - `FENCE_DISABLE`: set to any non-empty value, disarms the gate at registration (the factory registers an inert no-op handler and nothing prompts, blocks, or forwards, while every import route stays intact); unset or empty arms the gate unchanged.
