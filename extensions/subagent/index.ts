@@ -74,13 +74,18 @@ import {
 	type DispatchRegistry,
 } from "./registry.ts";
 import {
+	absorbChildCompletions,
 	appendLedgerEntry,
+	classifyLedgerEntries,
 	createJobsLedger,
 	deriveJobsLedgerPath,
-	mergeJobsLedgerState,
+	type JobsLedgerChildCompletion,
 	type JobsLedgerEntry,
 	type JobsLedgerFile,
 	type JobsLedgerSlotSeed,
+	ledgerEntryToDetachedSnapshot,
+	mergeJobsLedgerState,
+	pruneCollectedEntries,
 	readJobsLedger,
 	recordLedgerPid,
 	recordLedgerSettle,
@@ -104,6 +109,11 @@ const FAILED_TASK_STOP_REASON = "timeout";
 // detached jobs belong to; reload and resume are the same session
 // continuing and keep the children alive (the Q2 ruling).
 const SHUTDOWN_ABORT_REASONS = new Set<string>(["quit", "new", "fork"]);
+// The session-start reasons that continue the same session identity:
+// their ledger is read and its live entries re-adopted into this
+// instance's registry. startup, new, and fork begin a fresh registry
+// and keep today's clear (the Q1/Q2 rulings).
+const SESSION_START_READOPT_REASONS = new Set<string>(["reload", "resume"]);
 
 // SUBAGENT_TIMEOUT_MS raises the per-child hard timeout for legitimately
 // long single-child work; it is floored at the default so the env var
@@ -734,6 +744,8 @@ interface DetachedJob {
 	error?: string;
 	startedAt: number;
 	finishedAt?: number;
+	/** The settle record's rendered summary for a re-adopted job, whose per-slot outputs were never streamed into results. */
+	settledSummary?: string;
 	readonly done: Promise<void>;
 	readonly abort: AbortController;
 	readonly resolveDone: () => void;
@@ -760,6 +772,42 @@ function createDetachedJob(id: string, mode: DetachedJob["mode"], steps: Dispatc
 	};
 }
 
+/**
+ * Rebuild a DetachedJob from a ledger entry at re-adoption, carrying the
+ * entry's original identity (id, mode, agents, task text, timing). The
+ * done promise stays unresolved for a live entry until the settle
+ * detection resolves it through resolveDone, which the object exposes
+ * the same way a dispatched job does; a settled entry lands collected
+ * state and its rendered summary on the job so the wake and the jobs
+ * tool deliver the persisted payload without per-slot outputs.
+ */
+function readoptDetachedJob(entry: JobsLedgerEntry): DetachedJob {
+	let resolveDone!: () => void;
+	const done = new Promise<void>((resolve) => {
+		resolveDone = resolve;
+	});
+	const settle = entry.settle;
+	const job: DetachedJob = {
+		id: entry.id,
+		mode: entry.mode,
+		agentNames: [...entry.agentNames],
+		taskPreview: entry.taskPreview,
+		status: settle ? settle.status : "running",
+		results: [],
+		collected: entry.collected,
+		startedAt: entry.startedAt,
+		done,
+		abort: new AbortController(),
+		resolveDone,
+	};
+	if (settle) {
+		job.finishedAt = settle.settledAt;
+		job.settledSummary = settle.resultSummary;
+		if (settle.error !== undefined) job.error = settle.error;
+	}
+	return job;
+}
+
 /** The ledger instance one dispatch flow writes through: the in-memory file plus its sidecar path. */
 interface JobsLedgerContext {
 	file: JobsLedgerFile;
@@ -774,15 +822,53 @@ interface JobsLedgerContext {
  * authoritative within the process) rather than failing the dispatch;
  * the next transition's read-merge-write re-converges with whatever is
  * on disk, and the tolerant read already treats a corrupt sidecar as
- * absent.
+ * absent. The merge's disk-entry ride-through would otherwise resurrect
+ * pruned entries forever (the union cannot tell a pruned entry from one
+ * a writer never saw), so the post-merge prune runs here: the collected
+ * flag is the tombstone, and once any writer marked a settled entry
+ * collected, every later merged write drops it durably.
  */
 function persistJobsLedger(context: JobsLedgerContext): void {
 	try {
 		const disk = readJobsLedger(context.path);
-		writeJobsLedger(context.path, disk ? mergeJobsLedgerState(disk, context.file) : context.file);
+		const merged = disk ? mergeJobsLedgerState(disk, context.file) : context.file;
+		pruneCollectedEntries(merged);
+		writeJobsLedger(context.path, merged);
 	} catch {
 		// Best-effort persistence; the in-memory registry carries the transition.
 	}
+}
+
+/**
+ * Read a child completion file (the JSON settle payload a provisioned
+ * child writes to its env-named result path) into the absorb input, or
+ * null whenever the file does not yield a usable payload: missing,
+ * unparseable, wrong shape, or missing the exit code. The tolerance
+ * mirrors the ledger read: a bad completion file must never crash a
+ * session start; the slot simply stays running and the entry
+ * classifies by pid liveness.
+ */
+function readChildCompletionFile(resultFile: string): JobsLedgerChildCompletion | null {
+	let raw: string;
+	try {
+		raw = fs.readFileSync(resultFile, "utf8");
+	} catch {
+		return null;
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return null;
+	}
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+	const record = parsed as Record<string, unknown>;
+	const exitCode = record.exitCode;
+	if (typeof exitCode !== "number") return null;
+	const completion: JobsLedgerChildCompletion = { exitCode };
+	if (typeof record.stopReason === "string") completion.stopReason = record.stopReason;
+	if (typeof record.finishedAt === "number") completion.finishedAt = record.finishedAt;
+	return completion;
 }
 
 /**
@@ -1073,15 +1159,16 @@ function jobSnapshot(job: DetachedJob): JobStatusSnapshot {
 }
 
 function jobResultSummary(job: DetachedJob): string {
-	if (job.results.length === 0) return job.error || "(no output)";
-	return job.results
-		.map((r) => {
-			const status = isFailedResult(r)
-				? `failed${r.stopReason && r.stopReason !== "end" ? ` (${r.stopReason})` : ""}`
-				: "completed";
-			return `### [${r.agent}] ${status}\n\n${truncateParallelOutput(getResultOutput(r))}`;
-		})
-		.join("\n\n---\n\n");
+	if (job.results.length > 0)
+		return job.results
+			.map((r) => {
+				const status = isFailedResult(r)
+					? `failed${r.stopReason && r.stopReason !== "end" ? ` (${r.stopReason})` : ""}`
+					: "completed";
+				return `### [${r.agent}] ${status}\n\n${truncateParallelOutput(getResultOutput(r))}`;
+			})
+			.join("\n\n---\n\n");
+	return job.settledSummary ?? job.error ?? "(no output)";
 }
 
 function jobResultMessage(job: DetachedJob): string {
@@ -1193,6 +1280,16 @@ export default function (pi: ExtensionAPI) {
 		return jobsLedgerContext;
 	};
 
+	// Delivery's exactly-once seam on the durable side: every in-memory
+	// collected mark also lands on the ledger entry, so a re-adopting
+	// instance can tell an already-delivered settle from a pending one and
+	// re-adoption delivers each completion exactly once across reloads.
+	const markJobCollectedInLedger = (job: DetachedJob) => {
+		withLedgerEntry(jobsLedgerContext, job.id, (entry) => {
+			entry.collected = true;
+		});
+	};
+
 	// Completion wake: when a detached job finishes, deliver its result with one
 	// triggered turn. The check defers to a macrotask so an in-flight jobs wait,
 	// which collects in microtasks after resolveDone, keeps owning delivery for
@@ -1204,6 +1301,7 @@ export default function (pi: ExtensionAPI) {
 		setTimeout(() => {
 			if (shuttingDown || job.collected || jobs.get(job.id) !== job) return;
 			job.collected = true;
+			markJobCollectedInLedger(job);
 			pi.sendMessage(
 				{
 					customType: JOB_RESULT_CUSTOM_TYPE,
@@ -1216,7 +1314,63 @@ export default function (pi: ExtensionAPI) {
 		}, 0);
 	};
 
-	pi.on("session_start", async () => {
+	// Reload and resume retain this registry's exit-handler membership while
+	// survivors run (the backstop that SIGTERMs them at a clean process exit);
+	// once the last running job settles into a shutting-down instance, the
+	// membership covers nothing and retires, letting the settled payloads
+	// collect instead of accumulating one registry per reload.
+	const retireRegistryIfQuiesced = () => {
+		if (shuttingDown && !Array.from(jobs.values()).some((job) => job.status === "running")) {
+			activeJobRegistries.delete(jobs);
+		}
+	};
+
+	// The re-adoption path (reload and resume): read the session's ledger
+	// tolerantly, consume child completion files, classify by pid liveness,
+	// and repopulate the registry the live dispatch paths use. Live entries
+	// re-enter the jobs map and the shared snapshots with their original
+	// identity and nextJobId moves past them, so the first post-adoption
+	// dispatch cannot collide with a re-adopted id; settled-uncollected
+	// entries deliver through the wake; dead entries are finalized (a
+	// liveness-source settle recording the unknown outcome) and leave the
+	// ledger through the cleanup persist, whose post-merge prune makes the
+	// removal durable against the merge's disk ride-through. A missing,
+	// corrupt, foreign-envelope, or ephemeral-run absence keeps
+	// today's clear.
+	const readoptDetachedJobs = (sessionFile: string | undefined) => {
+		const ledgerPath = deriveJobsLedgerPath(sessionFile);
+		if (!ledgerPath) return;
+		const ledger = readJobsLedger(ledgerPath);
+		if (!ledger || ledger.sessionFile !== sessionFile) return;
+		const ownEntries = ledger.entries.filter((entry) => entry.sessionFile === ledger.sessionFile);
+		for (const entry of ownEntries) absorbChildCompletions(entry, readChildCompletionFile);
+		jobsLedgerContext = { file: { ...ledger, entries: ownEntries }, path: ledgerPath };
+		for (const { entry, klass } of classifyLedgerEntries(jobsLedgerContext.file)) {
+			if (klass === "dead") {
+				recordLedgerSettle(entry, {
+					status: "failed",
+					source: "liveness",
+					resultSummary: "child process no longer running at re-adoption; no result was recorded",
+					error: "child process not alive at re-adoption",
+				});
+				entry.collected = true;
+				continue;
+			}
+			const job = readoptDetachedJob(entry);
+			jobs.set(job.id, job);
+			upsertDetachedJobSnapshot(getSharedDispatchState().detachedJobs, ledgerEntryToDetachedSnapshot(entry));
+			if (klass === "settled" && !entry.collected) wakeOnCompletion(job);
+		}
+		let maxAdoptedId = 0;
+		for (const id of jobs.keys()) {
+			const match = /^job-(\d+)$/.exec(id);
+			if (match) maxAdoptedId = Math.max(maxAdoptedId, Number(match[1]));
+		}
+		if (maxAdoptedId >= nextJobId) nextJobId = maxAdoptedId + 1;
+		persistJobsLedger(jobsLedgerContext);
+	};
+
+	pi.on("session_start", async (event, ctx) => {
 		killRunningJobs();
 		jobs.clear();
 		dispatchRegistry.reset();
@@ -1227,8 +1381,12 @@ export default function (pi: ExtensionAPI) {
 		shuttingDown = false;
 		// The ledger context retires with the job state it tracks, so a
 		// reused job id in the next session never collides with this
-		// session's in-memory entries; the next dispatch re-derives it.
+		// session's in-memory entries; the next dispatch re-derives it,
+		// or re-adoption seeds it from the previous session's ledger.
 		jobsLedgerContext = undefined;
+		if (SESSION_START_READOPT_REASONS.has(event.reason)) {
+			readoptDetachedJobs(ctx?.sessionManager?.getSessionFile());
+		}
 	});
 
 	// The abort scope follows the shutdown reason (the Q2 ruling): a
@@ -1259,7 +1417,10 @@ export default function (pi: ExtensionAPI) {
 		const undelivered = Array.from(jobs.values()).filter((job) => job.status !== "running" && !job.collected);
 		if (undelivered.length === 0) return {};
 
-		for (const job of undelivered) job.collected = true;
+		for (const job of undelivered) {
+			job.collected = true;
+			markJobCollectedInLedger(job);
+		}
 		return {
 			entries: [
 				...event.entries,
@@ -1355,7 +1516,10 @@ export default function (pi: ExtensionAPI) {
 
 			const parts: string[] = [];
 			const collectible = selected.filter((job) => job.status !== "running" && !job.collected);
-			for (const job of collectible) job.collected = true;
+			for (const job of collectible) {
+				job.collected = true;
+				markJobCollectedInLedger(job);
+			}
 			for (const job of collectible) {
 				const status = job.status === "failed" ? "failed" : "completed";
 				parts.push(`${statusGlyph(job.status)} job ${job.id} (${job.agentNames.join(", ")}) ${status}:\n\n${jobResultSummary(job)}`);
@@ -1531,7 +1695,10 @@ export default function (pi: ExtensionAPI) {
 					dispatchDefaults,
 					ctx.cwd,
 					makeDetails(mode),
-					wakeOnCompletion,
+					(finishedJob) => {
+						retireRegistryIfQuiesced();
+						wakeOnCompletion(finishedJob);
+					},
 					parentSessionId,
 					ledgerContext,
 				);

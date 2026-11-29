@@ -69,9 +69,11 @@ export type JobsLedgerSettleStatus = "done" | "failed";
 /**
  * How a settle was recorded: "parent" when the dispatching instance's
  * settle path wrote it (same-process reload), "child" when a child's
- * completion file carried it (restart re-adoption).
+ * completion file carried it (restart re-adoption), "liveness" when the
+ * re-adopting reader finalized a dead entry whose outcome no one ever
+ * recorded (every pid dead, no settle, no completion file).
  */
-export type JobsLedgerSettleSource = "parent" | "child";
+export type JobsLedgerSettleSource = "parent" | "child" | "liveness";
 
 /**
  * One dispatch slot of a ledger entry, recorded at slot start and
@@ -189,6 +191,70 @@ export interface JobsLedgerSettleInput {
 
 /** Whether a process pid is alive; injectable so suites classify without real pids. */
 export type LivenessChecker = (pid: number) => boolean;
+
+/** The settle payload a provisioned child writes to its completion file. */
+export interface JobsLedgerChildCompletion {
+	exitCode: number;
+	stopReason?: string;
+	finishedAt?: number;
+}
+
+/** Stop reasons that close a child completion as failed, mirroring the dispatch's failed convention (nonzero exit, error, aborted, timeout). */
+const CHILD_COMPLETION_FAILED_STOP_REASONS = new Set<string>(["error", "aborted", "timeout"]);
+
+/**
+ * Consume a restart-completed child's completion file into the entry
+ * before classification: for every running slot carrying a resultFile,
+ * the injected reader's payload closes the slot (exit code, stop
+ * reason, finish time, terminal status), and once every started slot
+ * reached a terminal outcome the entry synthesizes its settle record
+ * (source "child") — the exact shape a settle-bearing entry already
+ * carries, so the re-adopting reader routes the job to delivery instead
+ * of misrouting a finished child to the dead class. A slot whose file
+ * is absent, unreadable, or malformed stays running; an entry with any
+ * running slot, no slots, or an existing settle record is left
+ * untouched (a parent settle always wins, and a partial absorption has
+ * no authoritative outcome to record).
+ */
+export function absorbChildCompletions(
+	entry: JobsLedgerEntry,
+	readCompletion: (resultFile: string) => JobsLedgerChildCompletion | null,
+): void {
+	if (entry.settle) return;
+	let failed = false;
+	let lastFinishedAt: number | undefined;
+	for (const slot of entry.slots) {
+		if (slot.status !== "running" || slot.resultFile === undefined) continue;
+		const completion = readCompletion(slot.resultFile);
+		if (!completion) continue;
+		slot.exitCode = completion.exitCode;
+		if (completion.stopReason !== undefined) slot.stopReason = completion.stopReason;
+		if (completion.finishedAt !== undefined) slot.finishedAt = completion.finishedAt;
+		const slotFailed =
+			completion.exitCode !== 0 ||
+			(completion.stopReason !== undefined && CHILD_COMPLETION_FAILED_STOP_REASONS.has(completion.stopReason));
+		slot.status = slotFailed ? "failed" : "done";
+		failed = failed || slotFailed;
+		if (slot.finishedAt !== undefined) {
+			lastFinishedAt = lastFinishedAt === undefined ? slot.finishedAt : Math.max(lastFinishedAt, slot.finishedAt);
+		}
+	}
+	if (entry.slots.length === 0 || entry.slots.some((slot) => slot.status === "running")) return;
+	recordLedgerSettle(entry, {
+		status: failed ? "failed" : "done",
+		source: "child",
+		resultSummary: entry.slots
+			.map((slot) => {
+				const outcome =
+					slot.status === "failed"
+						? `failed${slot.stopReason && slot.stopReason !== "end" ? ` (${slot.stopReason})` : ""}`
+						: "completed";
+				return `### [${slot.agent}] ${outcome}`;
+			})
+			.join("\n\n---\n\n"),
+		settledAt: lastFinishedAt,
+	});
+}
 
 /** How a ledger entry classifies for re-adoption. */
 export type LedgerEntryClass = "live" | "dead" | "settled";
@@ -610,7 +676,7 @@ function isLedgerSettleStatus(value: unknown): value is JobsLedgerSettleStatus {
 }
 
 function isLedgerSettleSource(value: unknown): value is JobsLedgerSettleSource {
-	return value === "parent" || value === "child";
+	return value === "parent" || value === "child" || value === "liveness";
 }
 
 function isStringArray(value: unknown): value is string[] {
