@@ -55,6 +55,14 @@
  *   settle, and a completion file a still-owned child writes early never
  *   steals the settle from the old instance's closures (the sibling
  *   registry guard), whose parent settle keeps the full summary
+ * - review 13's routed folds: the tick's bound-exceeded arm words its
+ *   outcome honestly instead of borrowing the dead arm's liveness claim,
+ *   the tick mutates only re-adopted jobs so live closures keep owning
+ *   live settles, the watcher stands down once the last adopted job
+ *   settles, and the recorded process start identity decides every
+ *   ledger-pid kill: a verified-original wedged child is SIGTERMed at
+ *   the settle bound, a recycled pid is spared at the bound and at the
+ *   abort listener, and an unrecorded identity keeps today's semantics
  */
 
 import { spawn } from "node:child_process";
@@ -290,11 +298,19 @@ export async function load(url, context, next) {
 		assert.fail(`timed out waiting for ${label}`);
 	}
 
-	// Non-fatal waitFor: records the timeout through check() instead of
+	// Non-fatal waitFor: swallows the timeout and resolves null instead of
 	// aborting the suite, so a red contract shows every remaining pin's
 	// failure rather than stopping at the first unmet wait.
 	function waitForSoft(label, probe, timeoutMs = 15000) {
 		return waitFor(label, probe, timeoutMs).catch(() => null);
+	}
+
+	let skipped = 0;
+	function skip(label, reason) {
+		total++;
+		skipped++;
+		console.log(`SKIP  ${label}`);
+		console.log(`      ${reason}`);
 	}
 
 	function sleep(ms) {
@@ -340,6 +356,23 @@ export async function load(url, context, next) {
 
 	function resetSharedSnapshots() {
 		getSharedDispatchState().detachedJobs.length = 0;
+	}
+
+	// The fixture-side process start identity: read straight from the
+	// kernel's per-process stat so the identity pins do not depend on the
+	// module under test. Undefined names a platform without the proc
+	// filesystem, where the identity-bearing pins skip by name per the
+	// run-all documented posture; the test host's own pid exercises the
+	// reader at suite start to decide.
+	function procStartTimeOf(pid) {
+		if (process.platform !== "linux") return undefined;
+		try {
+			const stat = fs.readFileSync(`/proc/${pid}/stat`, "utf8");
+			const fields = stat.slice(stat.lastIndexOf(")") + 1).trim().split(" ");
+			return Number(fields[19]);
+		} catch {
+			return null;
+		}
 	}
 
 	// --- a detached dispatch records creation, slot start, and settle with per-slot pids ---
@@ -769,6 +802,11 @@ export async function load(url, context, next) {
 		readLedger(sessionT)?.entries?.length,
 		0,
 	);
+	check(
+		"the watcher stands down once the last adopted job settles",
+		globalThis.__piSubagentJobsWatcher?.timer === null && globalThis.__piSubagentJobsWatcher?.ledgerWatcher === null,
+		true,
+	);
 	factoryT.handlers.session_start({ reason: "resume" }, makeCtx(sessionT));
 	await sleep(200);
 	check("the detected death never re-delivers on a later adoption", factoryT.messages.length, 1);
@@ -1132,6 +1170,11 @@ export async function load(url, context, next) {
 		true,
 	);
 	check(
+		"the watcher tick mutates only re-adopted jobs",
+		indexSource.includes("!job.adopted"),
+		true,
+	);
+	check(
 		"the adopted job's abort controller binds the recorded child pids",
 		indexSource.includes("const childPids = entry.slots") && indexSource.includes('process.kill(pid, "SIGTERM")'),
 		true,
@@ -1368,6 +1411,373 @@ export async function load(url, context, next) {
 		true,
 	);
 
+	// --- review 13's routed folds: honest bound wording, adopted-only tick scoping, start-identity kills ---
+
+	// Finding 1: the tick's bound-exceeded arm must not borrow the dead
+	// arm's liveness claim. A bound-exceeded entry whose pid still probes
+	// alive (a parent-dead orphan still working, or a recycled pid) gets
+	// its own outcome-unknown wording; the dead arm keeps the verified
+	// wording its liveness recheck earned. The backdated startedAt is a
+	// year old, past every legal settle bound (the hard timeout caps at
+	// Node's setTimeout limit, about 24.8 days), so the bound arm fires
+	// deterministically whatever the host env raises.
+	const YEAR_BACKED_AT = Date.now() - 365 * 24 * 60 * 60 * 1000;
+	resetSharedSnapshots();
+	const sessionBoundWording = path.join(fixtureDir, "session-bound-wording.jsonl");
+	const boundWordingPid = spawnLiveChild();
+	writeFileSyncDraft(sessionBoundWording, {
+		version: 1,
+		sessionFile: sessionBoundWording,
+		entries: [
+			{
+				id: "job-1",
+				mode: "single",
+				status: "running",
+				agentNames: ["wiring-agent"],
+				taskPreview: "bound wording fixture",
+				startedAt: YEAR_BACKED_AT,
+				sessionFile: sessionBoundWording,
+				slots: [{ slot: 0, agent: "wiring-agent", status: "running", startedAt: YEAR_BACKED_AT, pid: boundWordingPid }],
+				collected: false,
+			},
+		],
+	});
+	const factoryBoundWording = loadFactory();
+	factoryBoundWording.handlers.session_start({ reason: "resume" }, makeCtx(sessionBoundWording));
+	await waitForSoft("the bound-exceeded arm notifying the session", () => (factoryBoundWording.messages.length > 0 ? true : null));
+	check("the bound-exceeded arm delivers exactly one message", factoryBoundWording.messages.length, 1);
+	const boundWordingContent = factoryBoundWording.messages[0]?.message?.content ?? "";
+	check(
+		"the bound-exceeded wording names the bound, not the liveness fact",
+		boundWordingContent.includes("run outlived the settle bound"),
+		true,
+	);
+	check(
+		"the bound-exceeded wording still points at the board",
+		boundWordingContent.includes("check the board"),
+		true,
+	);
+	check(
+		"the bound-exceeded arm does not claim the child is dead",
+		boundWordingContent.includes("child process no longer running"),
+		false,
+	);
+	check(
+		"the bound-exceeded entry settles failed and prunes",
+		readLedger(sessionBoundWording)?.entries?.length === 0,
+		true,
+	);
+	await factoryBoundWording.handlers.session_shutdown({ reason: "quit" });
+	if (pidAlive(boundWordingPid)) process.kill(boundWordingPid, "SIGKILL");
+
+	// Finding 1's other half: the dead arm keeps the verified wording. The
+	// existing dead-entry sections already pin the board pointer; this pin
+	// holds the liveness sentence itself so the wording split stays split.
+	resetSharedSnapshots();
+	const sessionDeadWording = path.join(fixtureDir, "session-dead-wording.jsonl");
+	const deadWordingPid = await spawnQuickChild();
+	writeFileSyncDraft(sessionDeadWording, {
+		version: 1,
+		sessionFile: sessionDeadWording,
+		entries: [
+			{
+				id: "job-1",
+				mode: "single",
+				status: "running",
+				agentNames: ["wiring-agent"],
+				taskPreview: "dead wording fixture",
+				startedAt: Date.now(),
+				sessionFile: sessionDeadWording,
+				slots: [{ slot: 0, agent: "wiring-agent", status: "running", startedAt: Date.now(), pid: deadWordingPid }],
+				collected: false,
+			},
+		],
+	});
+	const factoryDeadWording = loadFactory();
+	factoryDeadWording.handlers.session_start({ reason: "resume" }, makeCtx(sessionDeadWording));
+	await waitForSoft("the dead arm notifying the session", () => (factoryDeadWording.messages.length > 0 ? true : null));
+	check(
+		"the dead arm keeps the verified liveness wording",
+		(factoryDeadWording.messages[0]?.message?.content ?? "").includes("child process no longer running"),
+		true,
+	);
+	check(
+		"the dead arm does not borrow the bound wording",
+		(factoryDeadWording.messages[0]?.message?.content ?? "").includes("run outlived the settle bound"),
+		false,
+	);
+	await factoryDeadWording.handlers.session_shutdown({ reason: "quit" });
+
+	// DC1: the bound-exceeded orphan is neither killed nor honestly
+	// described today. With the recorded process start identity the bound
+	// arm can close the loop: a verified-original wedged child is
+	// SIGTERMed at the bound, a recycled pid is spared (killing it would
+	// signal an unrelated process), and an unrecorded identity keeps the
+	// conservative spare. The identity-bearing pins need the proc
+	// filesystem and skip by name elsewhere.
+	const identityOnHost = procStartTimeOf(process.pid);
+	if (typeof identityOnHost !== "number") {
+		skip(
+			"the bound arm kills a verified-original wedged child at the settle bound",
+			"install-dependent check: the proc filesystem exposes no process start identity on this platform; skipped by name per the run-all documented posture, never silently",
+			);
+		skip(
+			"the bound arm spares a recycled pid at the settle bound",
+			"install-dependent check: the proc filesystem exposes no process start identity on this platform; skipped by name per the run-all documented posture, never silently",
+			);
+	} else {
+		resetSharedSnapshots();
+		const sessionBoundKill = path.join(fixtureDir, "session-bound-kill.jsonl");
+		const boundKillPid = spawnLiveChild();
+		const boundKillIdentity = procStartTimeOf(boundKillPid);
+		writeFileSyncDraft(sessionBoundKill, {
+			version: 1,
+			sessionFile: sessionBoundKill,
+			entries: [
+				{
+					id: "job-1",
+					mode: "single",
+					status: "running",
+					agentNames: ["wiring-agent"],
+					taskPreview: "bound kill fixture",
+					startedAt: YEAR_BACKED_AT,
+					sessionFile: sessionBoundKill,
+					slots: [
+						{
+							slot: 0,
+							agent: "wiring-agent",
+							status: "running",
+							startedAt: YEAR_BACKED_AT,
+							pid: boundKillPid,
+							procStartTime: boundKillIdentity,
+						},
+					],
+					collected: false,
+				},
+			],
+		});
+		const factoryBoundKill = loadFactory();
+		factoryBoundKill.handlers.session_start({ reason: "resume" }, makeCtx(sessionBoundKill));
+		await waitForSoft("the bound-kill arm notifying the session", () => (factoryBoundKill.messages.length > 0 ? true : null));
+		check("the bound-kill arm delivers the outcome-unknown message", factoryBoundKill.messages.length, 1);
+		await waitForSoft("the verified-original wedged child dying at the bound", () => (!pidAlive(boundKillPid) ? true : null), 5000);
+		check("the bound arm SIGTERMs the verified-original wedged child", pidAlive(boundKillPid), false);
+		if (pidAlive(boundKillPid)) process.kill(boundKillPid, "SIGKILL");
+		await factoryBoundKill.handlers.session_shutdown({ reason: "quit" });
+
+		resetSharedSnapshots();
+		const sessionBoundSpare = path.join(fixtureDir, "session-bound-spare.jsonl");
+		const boundSparePid = spawnLiveChild();
+		const boundSpareIdentity = procStartTimeOf(boundSparePid);
+		writeFileSyncDraft(sessionBoundSpare, {
+			version: 1,
+			sessionFile: sessionBoundSpare,
+			entries: [
+				{
+					id: "job-1",
+					mode: "single",
+					status: "running",
+					agentNames: ["wiring-agent"],
+					taskPreview: "bound spare fixture",
+					startedAt: YEAR_BACKED_AT,
+					sessionFile: sessionBoundSpare,
+					slots: [
+						{
+							slot: 0,
+							agent: "wiring-agent",
+							status: "running",
+							startedAt: YEAR_BACKED_AT,
+							pid: boundSparePid,
+							procStartTime: boundSpareIdentity + 1,
+						},
+					],
+					collected: false,
+				},
+			],
+		});
+		const factoryBoundSpare = loadFactory();
+		factoryBoundSpare.handlers.session_start({ reason: "resume" }, makeCtx(sessionBoundSpare));
+		await waitForSoft("the bound-spare arm notifying the session", () => (factoryBoundSpare.messages.length > 0 ? true : null));
+		check("the bound-spare arm delivers the outcome-unknown message", factoryBoundSpare.messages.length, 1);
+		await sleep(400);
+		check("the bound arm spares a pid whose start identity mismatches", pidAlive(boundSparePid), true);
+		if (pidAlive(boundSparePid)) process.kill(boundSparePid, "SIGKILL");
+		await factoryBoundSpare.handlers.session_shutdown({ reason: "quit" });
+	}
+	resetSharedSnapshots();
+	const sessionBoundUnverified = path.join(fixtureDir, "session-bound-unverified.jsonl");
+	const boundUnverifiedPid = spawnLiveChild();
+	writeFileSyncDraft(sessionBoundUnverified, {
+		version: 1,
+		sessionFile: sessionBoundUnverified,
+		entries: [
+			{
+				id: "job-1",
+				mode: "single",
+				status: "running",
+				agentNames: ["wiring-agent"],
+				taskPreview: "bound unverified fixture",
+				startedAt: YEAR_BACKED_AT,
+				sessionFile: sessionBoundUnverified,
+				slots: [{ slot: 0, agent: "wiring-agent", status: "running", startedAt: YEAR_BACKED_AT, pid: boundUnverifiedPid }],
+				collected: false,
+			},
+		],
+	});
+	const factoryBoundUnverified = loadFactory();
+	factoryBoundUnverified.handlers.session_start({ reason: "resume" }, makeCtx(sessionBoundUnverified));
+	await waitForSoft("the unverified bound arm notifying the session", () => (factoryBoundUnverified.messages.length > 0 ? true : null));
+	check("the unverified bound arm delivers the outcome-unknown message", factoryBoundUnverified.messages.length, 1);
+	await sleep(400);
+	check("the bound arm spares a child with no recorded start identity", pidAlive(boundUnverifiedPid), true);
+	if (pidAlive(boundUnverifiedPid)) process.kill(boundUnverifiedPid, "SIGKILL");
+	await factoryBoundUnverified.handlers.session_shutdown({ reason: "quit" });
+
+	// DC2: the adopted controller kills by pid number, so a quit after a
+	// pid recycle would signal an unrelated process. The recorded start
+	// identity decides at the abort listener too: a matching identity
+		// kills (today's semantics, now verified), a mismatched identity
+	// spares the recycled pid, and the unrecorded case keeps today's
+	// kill-by-pid degrade (the existing resume-fixture pin). Identity
+		// pins skip by name on platforms without the proc filesystem.
+	if (typeof identityOnHost !== "number") {
+		skip(
+			"a quit after adoption kills a matching-identity child",
+			"install-dependent check: the proc filesystem exposes no process start identity on this platform; skipped by name per the run-all documented posture, never silently",
+			);
+		skip(
+			"a quit after adoption spares a mismatched-identity child",
+			"install-dependent check: the proc filesystem exposes no process start identity on this platform; skipped by name per the run-all documented posture, never silently",
+			);
+	} else {
+		resetSharedSnapshots();
+		const sessionQuitMatch = path.join(fixtureDir, "session-quit-match.jsonl");
+		const quitMatchPid = spawnLiveChild();
+		writeFileSyncDraft(sessionQuitMatch, {
+			version: 1,
+			sessionFile: sessionQuitMatch,
+			entries: [
+				{
+					id: "job-1",
+					mode: "single",
+					status: "running",
+					agentNames: ["wiring-agent"],
+					taskPreview: "quit match fixture",
+					startedAt: Date.now(),
+					sessionFile: sessionQuitMatch,
+					slots: [
+						{
+							slot: 0,
+							agent: "wiring-agent",
+							status: "running",
+							startedAt: Date.now(),
+							pid: quitMatchPid,
+							procStartTime: procStartTimeOf(quitMatchPid),
+						},
+					],
+					collected: false,
+				},
+			],
+		});
+		const factoryQuitMatch = loadFactory();
+		factoryQuitMatch.handlers.session_start({ reason: "resume" }, makeCtx(sessionQuitMatch));
+		await factoryQuitMatch.handlers.session_shutdown({ reason: "quit" });
+		await waitForSoft("the matching-identity child dying at the quit", () => (!pidAlive(quitMatchPid) ? true : null), 5000);
+		check("a quit after adoption kills a matching-identity child", pidAlive(quitMatchPid), false);
+		if (pidAlive(quitMatchPid)) process.kill(quitMatchPid, "SIGKILL");
+
+		resetSharedSnapshots();
+		const sessionQuitSpare = path.join(fixtureDir, "session-quit-spare.jsonl");
+		const quitSparePid = spawnLiveChild();
+		writeFileSyncDraft(sessionQuitSpare, {
+			version: 1,
+			sessionFile: sessionQuitSpare,
+			entries: [
+				{
+					id: "job-1",
+					mode: "single",
+					status: "running",
+					agentNames: ["wiring-agent"],
+					taskPreview: "quit spare fixture",
+					startedAt: Date.now(),
+					sessionFile: sessionQuitSpare,
+					slots: [
+						{
+							slot: 0,
+							agent: "wiring-agent",
+							status: "running",
+							startedAt: Date.now(),
+							pid: quitSparePid,
+							procStartTime: procStartTimeOf(quitSparePid) + 1,
+						},
+					],
+					collected: false,
+				},
+			],
+		});
+		const factoryQuitSpare = loadFactory();
+		factoryQuitSpare.handlers.session_start({ reason: "resume" }, makeCtx(sessionQuitSpare));
+		await factoryQuitSpare.handlers.session_shutdown({ reason: "quit" });
+		await sleep(400);
+		check("a quit after adoption spares a child whose start identity mismatches", pidAlive(quitSparePid), true);
+		if (pidAlive(quitSparePid)) process.kill(quitSparePid, "SIGKILL");
+	}
+
+	// Finding 2: the tick's mandate is adopted jobs, and its loop must not
+	// reach live dispatches. The behavioral half pins the invariant the
+		// scoping guarantees (a live job in a watcher-armed session settles
+	// through its own closures with the real summary, never the
+		// outcome-unknown shape); the structural half pins the loop guard
+	// itself, the suite's pattern for a contract with no deterministic
+		// behavioral surface (the misclassification window is sub-millisecond).
+	resetSharedSnapshots();
+	const sessionLiveScope = path.join(fixtureDir, "session-live-scope.jsonl");
+	const liveScopePid = spawnLiveChild();
+	writeFileSyncDraft(sessionLiveScope, {
+		version: 1,
+		sessionFile: sessionLiveScope,
+		entries: [
+			{
+				id: "job-1",
+				mode: "single",
+				status: "running",
+				agentNames: ["wiring-agent"],
+				taskPreview: "live scope fixture",
+				startedAt: Date.now(),
+				sessionFile: sessionLiveScope,
+				slots: [{ slot: 0, agent: "wiring-agent", status: "running", startedAt: Date.now(), pid: liveScopePid }],
+				collected: false,
+			},
+		],
+	});
+	const factoryLiveScope = loadFactory();
+	factoryLiveScope.handlers.session_start({ reason: "resume" }, makeCtx(sessionLiveScope));
+	const dispatchedLiveScope = await dispatchDetached(
+		factoryLiveScope.tools,
+		makeCtx(sessionLiveScope),
+		"wiring quick live scope task",
+	);
+	check(
+		"the live dispatch takes job-2 beside the adopted fixture",
+		(dispatchedLiveScope.content?.[0]?.text ?? "").includes("job-2 started"),
+		true,
+	);
+	await waitFor("the live job's completion wake", () => (factoryLiveScope.messages.length > 0 ? true : null));
+	check("the watcher-armed session wakes only for the live job", factoryLiveScope.messages.length, 1);
+	check(
+		"the live job's wake carries its own real summary",
+		(factoryLiveScope.messages[0]?.message?.content ?? "").includes("wiring-stub output for wiring quick live scope task"),
+		true,
+	);
+	check(
+		"the live job's wake is not the outcome-unknown shape",
+		(factoryLiveScope.messages[0]?.message?.content ?? "").includes("check the board"),
+		false,
+	);
+	await factoryLiveScope.handlers.session_shutdown({ reason: "quit" });
+	await waitForSoft("the quit killing the adopted scope-fixture child", () => (!pidAlive(liveScopePid) ? true : null), 5000);
+	if (pidAlive(liveScopePid)) process.kill(liveScopePid, "SIGKILL");
+
 	// --- teardown: stop the forwarding server and any watcher the sections armed ---
 
 	serve.stopForwardingServer({ removeRoot: true });
@@ -1377,7 +1787,8 @@ export async function load(url, context, next) {
 	delete process.env.SUBAGENT_WIRING_AGENT_DIR;
 	fs.rmSync(fixtureDir, { recursive: true, force: true });
 
-	const passed = total - failed;
-	console.log(`\n${passed}/${total} passed, ${failed} failed`);
+	const passed = total - failed - skipped;
+	const skippedSuffix = skipped > 0 ? `, ${skipped} skipped` : "";
+	console.log(`\n${passed}/${total} passed, ${failed} failed${skippedSuffix}`);
 	if (failed > 0) process.exitCode = 1;
 }

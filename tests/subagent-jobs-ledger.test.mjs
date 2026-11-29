@@ -54,6 +54,7 @@ import {
 	pruneCollectedEntries,
 	readChildCompletionFile,
 	readJobsLedger,
+	readProcessStartTime,
 	recordLedgerPid,
 	recordLedgerSettle,
 	recordLedgerSlotStart,
@@ -962,6 +963,137 @@ assert.equal(
 	"a foreign file is not family",
 );
 
+// --- readProcessStartTime + the slot's procStartTime: the kill identity ---
+
+// The pid-reuse hazard's second half: every ledger-pid kill decides by
+// the kernel start identity recorded at spawn. The reader names three
+// states, and each drives different kill semantics: a number is the
+// identity (record it, verify before killing), null names no readable
+// process on a proc-filesystem platform (gone; the kill attempt is the
+// caught ESRCH no-op), and undefined names a platform without the proc
+// filesystem (the unverifiable case: the abort listener degrades to
+// today's kill-by-pid, the bound arm conservatively spares).
+const hostIdentity = readProcessStartTime(process.pid);
+if (process.platform === "linux") {
+	assert.equal(typeof hostIdentity, "number", "the suite process's start identity reads back as a tick count on linux");
+	assert.equal(readProcessStartTime(16777216), null, "a pid above every pid_max names no process");
+	assert.equal(readProcessStartTime(0), null, "pid 0 names the process group, not a process");
+} else {
+	assert.equal(hostIdentity, undefined, "a platform without the proc filesystem reads as unverifiable");
+	assert.equal(readProcessStartTime(16777216), undefined, "the unverifiable state is platform-wide");
+}
+
+const identityLedger = createJobsLedger(SESSION_FILE);
+const identityEntry = appendLedgerEntry(identityLedger, {
+	id: "job-identity",
+	mode: "single",
+	agentNames: ["worker"],
+	taskPreview: "t",
+	sessionFile: SESSION_FILE,
+	startedAt: NOW,
+});
+recordLedgerSlotStart(identityEntry, { slot: 0, agent: "worker", at: NOW });
+recordLedgerPid(identityEntry, 0, 4245, 987654);
+assert.equal(identityEntry.slots[0].pid, 4245, "the pid records alongside its start identity");
+assert.equal(identityEntry.slots[0].procStartTime, 987654, "the start identity records on the slot node");
+const barePidEntry = appendLedgerEntry(identityLedger, {
+	id: "job-bare-pid",
+	mode: "single",
+	agentNames: ["worker"],
+	taskPreview: "t",
+	sessionFile: SESSION_FILE,
+	startedAt: NOW,
+});
+recordLedgerSlotStart(barePidEntry, { slot: 0, agent: "worker", at: NOW });
+recordLedgerPid(barePidEntry, 0, 4246);
+assert.equal(barePidEntry.slots[0].procStartTime, undefined, "a pid recorded without an identity leaves the field absent");
+
+const identityPath = join(ledgerDir, "identity.jobs.json");
+writeJobsLedger(identityPath, identityLedger);
+const identityRoundTrip = readJobsLedger(identityPath);
+assert.ok(identityRoundTrip);
+assert.equal(identityRoundTrip.entries[0].slots[0].procStartTime, 987654, "the start identity survives the roundtrip");
+assert.equal(identityRoundTrip.entries[1].slots[0].procStartTime, undefined, "the absent identity survives the roundtrip");
+
+// The merge union: a sibling recording the identity on either side must
+// not lose it, or a reload straddle could strip the very field the kill
+// paths verify against.
+const identityMerge = mergeJobsLedgerState(
+	{
+		version: JOBS_LEDGER_VERSION,
+		sessionFile: SESSION_FILE,
+		entries: [
+			{
+				id: "job-identity",
+				mode: "single",
+				status: "running",
+				agentNames: ["worker"],
+				taskPreview: "t",
+				startedAt: NOW,
+				sessionFile: SESSION_FILE,
+				slots: [{ slot: 0, agent: "worker", status: "running", startedAt: NOW, pid: 4245, procStartTime: 987654 }],
+				collected: false,
+			},
+		],
+	},
+	{
+		version: JOBS_LEDGER_VERSION,
+		sessionFile: SESSION_FILE,
+		entries: [
+			{
+				id: "job-identity",
+				mode: "single",
+				status: "running",
+				agentNames: ["worker"],
+				taskPreview: "t",
+				startedAt: NOW,
+				sessionFile: SESSION_FILE,
+				slots: [{ slot: 0, agent: "worker", status: "running", startedAt: NOW, pid: 4245 }],
+				collected: false,
+			},
+		],
+	},
+);
+assert.equal(identityMerge.entries[0].slots[0].procStartTime, 987654, "a disk-side identity survives the merge");
+const identityMergeReverse = mergeJobsLedgerState(
+	{
+		version: JOBS_LEDGER_VERSION,
+		sessionFile: SESSION_FILE,
+		entries: [
+			{
+				id: "job-identity",
+				mode: "single",
+				status: "running",
+				agentNames: ["worker"],
+				taskPreview: "t",
+				startedAt: NOW,
+				sessionFile: SESSION_FILE,
+				slots: [{ slot: 0, agent: "worker", status: "running", startedAt: NOW, pid: 4245 }],
+				collected: false,
+			},
+		],
+	},
+	{
+		version: JOBS_LEDGER_VERSION,
+		sessionFile: SESSION_FILE,
+		entries: [
+			{
+				id: "job-identity",
+				mode: "single",
+				status: "running",
+				agentNames: ["worker"],
+				taskPreview: "t",
+				startedAt: NOW,
+				sessionFile: SESSION_FILE,
+				slots: [{ slot: 0, agent: "worker", status: "running", startedAt: NOW, pid: 4245, procStartTime: 987654 }],
+				collected: false,
+			},
+		],
+	},
+);
+assert.equal(identityMergeReverse.entries[0].slots[0].procStartTime, 987654, "a memory-side identity survives the merge");
+
+rmSync(identityPath, { force: true });
 rmSync(absorbDir, { recursive: true, force: true });
 rmSync(livenessPath, { force: true });
 
