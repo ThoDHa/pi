@@ -31,7 +31,23 @@
  */
 
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createDispatchRegistry, formatDuration, statusGlyph } from "../extensions/subagent/registry.ts";
+import {
+	absorbChildCompletions,
+	appendLedgerEntry,
+	completionFilePathFor,
+	createJobsLedger,
+	ledgerEntryToDetachedSnapshot,
+	readChildCompletionFile,
+	readJobsLedger,
+	recordLedgerPid,
+	recordLedgerSettle,
+	recordLedgerSlotStart,
+	writeJobsLedger,
+} from "../extensions/subagent/jobs-ledger.ts";
 import { buildStripTasks, renderStripLines, STRIP_MAX_LINES } from "../extensions/periscope/strip.ts";
 
 /** Join a strip line's segment texts into the plain line string. */
@@ -614,5 +630,139 @@ assert.equal(emptyView.entries.length, 0);
 	assert.ok(lineContains(frozenLines[2], "stamp first"), "the older timestamped view fills the slot after the timestamp-less view");
 }
 // <<< EXT-22 O1
+
+// --- buildStripTasks: a ledger-reconstructed snapshot renders identically to a live-dispatched snapshot (EXT-41-6) ---
+
+// The ledger side drives the real transitions a dispatch writes
+// (creation, slot starts with spawn facts, a child completion file the
+// absorb gate consumes, settle) through a true disk round-trip, then
+// reconstructs the snapshot exactly the re-adopting session does.
+const ledgerDir = mkdtempSync(join(tmpdir(), "periscope-strip-ledger-"));
+const sessionFile = join(ledgerDir, "session.jsonl");
+const ledgerPath = join(ledgerDir, "session.jsonl.jobs.json");
+const reloadLedger = createJobsLedger(sessionFile);
+
+const settledEntry = appendLedgerEntry(reloadLedger, {
+	id: "job-41",
+	mode: "parallel",
+	agentNames: ["worker", "reviewer"],
+	taskPreview: "Task: EXT-41 reload-survivable tracking",
+	sessionFile,
+	startedAt: 90_000,
+});
+const workerResultFile = completionFilePathFor(ledgerPath, "job-41", 0);
+recordLedgerSlotStart(settledEntry, {
+	slot: 0,
+	agent: "worker",
+	cwd: "/repo",
+	model: "claude-opus-4-6",
+	thinkingLevel: "high",
+	resultFile: workerResultFile,
+	at: 90_000,
+});
+recordLedgerPid(settledEntry, 0, 4242, 98765);
+writeFileSync(
+	workerResultFile,
+	JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: 100_000, pid: 4242, procStartTime: 98765 }),
+	"utf8",
+);
+recordLedgerSlotStart(settledEntry, { slot: 1, agent: "reviewer", cwd: "/repo", model: "claude-opus-4-6", thinkingLevel: "high", at: 90_500 });
+absorbChildCompletions(settledEntry, readChildCompletionFile);
+recordLedgerSettle(settledEntry, { status: "done", source: "parent", resultSummary: "job-41 done: 2/2 agents completed", settledAt: 122_000 });
+
+const runningEntry = appendLedgerEntry(reloadLedger, {
+	id: "job-42",
+	mode: "single",
+	agentNames: ["worker"],
+	taskPreview: "still running after the reload",
+	sessionFile,
+	startedAt: 90_000,
+});
+recordLedgerSlotStart(runningEntry, { slot: 0, agent: "worker", cwd: "/repo", model: "claude-opus-4-6", thinkingLevel: "high", at: 90_000 });
+recordLedgerPid(runningEntry, 0, 4243, 98766);
+writeJobsLedger(ledgerPath, reloadLedger);
+
+const diskEntries = readJobsLedger(ledgerPath).entries;
+const settledLedgerSnapshot = ledgerEntryToDetachedSnapshot(diskEntries.find((candidate) => candidate.id === "job-41"));
+const runningLedgerSnapshot = ledgerEntryToDetachedSnapshot(diskEntries.find((candidate) => candidate.id === "job-42"));
+
+// The live-dispatched twins, the exact shape publishDetachedJobSnapshot
+// publishes: display fields plus the streaming fields (lastActivity,
+// usage, result) a live job's nodes accumulate and a ledger
+// reconstruction deliberately omits (transitions-only persistence).
+const settledLiveSnapshot = {
+	id: "job-41",
+	mode: "parallel",
+	status: "done",
+	agentNames: ["worker", "reviewer"],
+	taskPreview: "Task: EXT-41 reload-survivable tracking",
+	startedAt: 90_000,
+	finishedAt: 122_000,
+	agents: [
+		{
+			agent: "worker",
+			status: "done",
+			startedAt: 90_000,
+			finishedAt: 100_000,
+			cwd: "/repo",
+			model: "claude-opus-4-6",
+			thinkingLevel: "high",
+			lastActivity: "wrote the deposit",
+			usage: { input: 12_000, output: 800, cacheRead: 0, cacheWrite: 0, cost: 0.01, contextTokens: 45_000, turns: 3 },
+			result: { exitCode: 0 },
+		},
+		{ agent: "reviewer", status: "done", startedAt: 90_500, finishedAt: 122_000, cwd: "/repo", model: "claude-opus-4-6", thinkingLevel: "high", result: { exitCode: 0 } },
+	],
+};
+const runningLiveSnapshot = {
+	id: "job-42",
+	mode: "single",
+	status: "running",
+	agentNames: ["worker"],
+	taskPreview: "still running after the reload",
+	startedAt: 90_000,
+	agents: [{ agent: "worker", status: "running", startedAt: 90_000, cwd: "/repo", model: "claude-opus-4-6", thinkingLevel: "high", lastActivity: "mid-run streamed update" }],
+};
+
+const settledLedgerView = buildStripTasks(createDispatchRegistry(), [settledLedgerSnapshot], 200_000)[0];
+const settledLiveView = buildStripTasks(createDispatchRegistry(), [settledLiveSnapshot], 200_000)[0];
+assert.deepEqual(settledLedgerView, settledLiveView, "the settled re-adopted job renders the identical StripTaskView as the live dispatch");
+assert.deepEqual(
+	renderStripLines([settledLedgerView], { hint: "hint" }),
+	renderStripLines([settledLiveView], { hint: "hint" }),
+	"the settled re-adopted job's rendered strip lines are identical",
+);
+assert.equal(settledLedgerView.label, "EXT-41", "the re-adopted label resolves through the same summary chain");
+assert.equal(settledLedgerView.live, false);
+assert.equal(settledLedgerView.glyph, "done");
+assert.equal(settledLedgerView.settledAt, 122_000);
+assert.equal(settledLedgerView.entries[0].thinkingLevel, "high", "the agent chip carries the thinking level recorded in the ledger");
+assert.equal(settledLedgerView.entries[0].durationText, "10s", "the child completion file's finish time ends the started slot's duration");
+
+const runningLedgerView = buildStripTasks(createDispatchRegistry(), [runningLedgerSnapshot], 200_000)[0];
+const runningLiveView = buildStripTasks(createDispatchRegistry(), [runningLiveSnapshot], 200_000)[0];
+assert.deepEqual(runningLedgerView, runningLiveView, "the running re-adopted job renders the identical StripTaskView as the live dispatch");
+assert.equal(runningLedgerView.live, true);
+assert.equal(runningLedgerView.glyph, "running");
+assert.equal(runningLedgerView.settledAt, null);
+
+// The settle transition through the disk seam the watcher consumes: the
+// ledger entry settles, the rewrite persists it, the re-read reconstructs
+// the final snapshot, and the re-render matches the live dispatch's own
+// settle publication.
+recordLedgerSettle(runningEntry, { status: "done", source: "parent", resultSummary: "job-42 done: 1/1 agents completed", settledAt: 150_000 });
+writeJobsLedger(ledgerPath, reloadLedger);
+const settledAfterReloadSnapshot = ledgerEntryToDetachedSnapshot(readJobsLedger(ledgerPath).entries.find((candidate) => candidate.id === "job-42"));
+const settledAfterReloadView = buildStripTasks(createDispatchRegistry(), [settledAfterReloadSnapshot], 200_000)[0];
+const liveAfterSettleSnapshot = {
+	...runningLiveSnapshot,
+	status: "done",
+	finishedAt: 150_000,
+	agents: [{ ...runningLiveSnapshot.agents[0], status: "done", finishedAt: 150_000 }],
+};
+const liveAfterSettleView = buildStripTasks(createDispatchRegistry(), [liveAfterSettleSnapshot], 200_000)[0];
+assert.deepEqual(settledAfterReloadView, liveAfterSettleView, "the watcher's settle re-render matches the live dispatch's settle publication");
+assert.equal(settledAfterReloadView.settledAt, 150_000);
+assert.equal(settledAfterReloadView.entries[0].durationText, "1m", "the settle cascade ends the still-running slot at the job's settle time");
 
 console.log("periscope-strip-render: all assertions passed");

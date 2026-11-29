@@ -36,7 +36,23 @@
  */
 
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createDispatchRegistry } from "../extensions/subagent/registry.ts";
+import {
+	absorbChildCompletions,
+	appendLedgerEntry,
+	completionFilePathFor,
+	createJobsLedger,
+	ledgerEntryToDetachedSnapshot,
+	readChildCompletionFile,
+	readJobsLedger,
+	recordLedgerPid,
+	recordLedgerSettle,
+	recordLedgerSlotStart,
+	writeJobsLedger,
+} from "../extensions/subagent/jobs-ledger.ts";
 import {
 	buildNavigatorTasks,
 	createExpansionState,
@@ -1100,5 +1116,106 @@ assert.equal(treeWindowStart(36, 0, 0, viewportZeroFirst), viewportZeroFirst, "a
 	assert.ok(!writeState.settledExpandedTasks.has(writeLiveTask.id), "collapsing a live task clears a stale settledExpandedTasks entry");
 }
 // <<< EXT-24-1 (toggle writes)
+
+// --- buildNavigatorTasks: a ledger-reconstructed snapshot mirrors a live-dispatched snapshot's display fields (EXT-41-6) ---
+
+// The ledger side drives the real transitions a dispatch writes through
+// a true disk round-trip, then reconstructs the snapshot exactly the
+// re-adopting session does; the live twin is the exact shape
+// publishDetachedJobSnapshot publishes, streaming fields included.
+const treeLedgerDir = mkdtempSync(join(tmpdir(), "periscope-tree-ledger-"));
+const treeSessionFile = join(treeLedgerDir, "session.jsonl");
+const treeLedgerPath = join(treeLedgerDir, "session.jsonl.jobs.json");
+const treeLedger = createJobsLedger(treeSessionFile);
+const treeEntry = appendLedgerEntry(treeLedger, {
+	id: "job-41",
+	mode: "parallel",
+	agentNames: ["worker", "reviewer"],
+	taskPreview: "Task: EXT-41 reload-survivable tracking",
+	sessionFile: treeSessionFile,
+	startedAt: 90_000,
+});
+const treeWorkerResultFile = completionFilePathFor(treeLedgerPath, "job-41", 0);
+recordLedgerSlotStart(treeEntry, {
+	slot: 0,
+	agent: "worker",
+	step: undefined,
+	cwd: "/repo",
+	model: "claude-opus-4-6",
+	thinkingLevel: "high",
+	resultFile: treeWorkerResultFile,
+	at: 90_000,
+});
+recordLedgerPid(treeEntry, 0, 4242, 98765);
+writeFileSync(
+	treeWorkerResultFile,
+	JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: 100_000, pid: 4242, procStartTime: 98765 }),
+	"utf8",
+);
+recordLedgerSlotStart(treeEntry, { slot: 1, agent: "reviewer", cwd: "/repo", model: "claude-opus-4-6", thinkingLevel: "min", at: 90_500 });
+absorbChildCompletions(treeEntry, readChildCompletionFile);
+recordLedgerSettle(treeEntry, { status: "done", source: "parent", resultSummary: "job-41 done: 2/2 agents completed", settledAt: 122_000 });
+writeJobsLedger(treeLedgerPath, treeLedger);
+const treeLedgerSnapshot = ledgerEntryToDetachedSnapshot(readJobsLedger(treeLedgerPath).entries[0]);
+
+const treeLiveSnapshot = {
+	id: "job-41",
+	mode: "parallel",
+	status: "done",
+	agentNames: ["worker", "reviewer"],
+	taskPreview: "Task: EXT-41 reload-survivable tracking",
+	startedAt: 90_000,
+	finishedAt: 122_000,
+	agents: [
+		{
+			agent: "worker",
+			status: "done",
+			startedAt: 90_000,
+			finishedAt: 100_000,
+			cwd: "/repo",
+			model: "claude-opus-4-6",
+			thinkingLevel: "high",
+			lastActivity: "wrote the deposit",
+			usage: { input: 12_000, output: 800, cacheRead: 0, cacheWrite: 0, cost: 0.01, contextTokens: 45_000, turns: 3 },
+			result: { exitCode: 0 },
+		},
+		{ agent: "reviewer", status: "done", startedAt: 90_500, finishedAt: 122_000, cwd: "/repo", model: "claude-opus-4-6", thinkingLevel: "min", result: { exitCode: 0 } },
+	],
+};
+
+const ledgerTreeTasks = buildNavigatorTasks(createDispatchRegistry(), [treeLedgerSnapshot], 200_000);
+const liveTreeTasks = buildNavigatorTasks(createDispatchRegistry(), [treeLiveSnapshot], 200_000);
+const ledgerTaskView = ledgerTreeTasks[0];
+const liveTaskView = liveTreeTasks[0];
+for (const field of ["id", "label", "sourceText", "mode", "live", "glyph", "durationText"]) {
+	assert.equal(ledgerTaskView[field], liveTaskView[field], `the re-adopted task view's ${field} matches the live dispatch's`);
+}
+assert.equal(ledgerTaskView.label, "EXT-41", "the re-adopted label resolves through the same summary chain");
+assert.equal(ledgerTaskView.sourceText, treeLedgerSnapshot.taskPreview, "the detail pane's prompt section renders the ledger's preserved task text");
+
+const ledgerAgents = ledgerTaskView.agents;
+const liveAgents = liveTaskView.agents;
+assert.equal(ledgerAgents.length, liveAgents.length, "one agent row per started slot, no ghost rows");
+for (let index = 0; index < ledgerAgents.length; index++) {
+	for (const field of ["name", "status", "step", "startedAt", "finishedAt", "model", "thinkingLevel", "cwd", "durationText"]) {
+		assert.equal(ledgerAgents[index][field], liveAgents[index][field], `re-adopted agent ${index}'s ${field} matches the live dispatch's`);
+	}
+	assert.deepEqual(ledgerAgents[index].activityLog, [], "the ledger persists transitions only, so streamed activity stays absent on re-adopted rows");
+	assert.deepEqual(ledgerAgents[index].thinkingLog, [], "streamed thinking stays absent on re-adopted rows (transitions-only persistence)");
+	assert.equal(ledgerAgents[index].usage, undefined, "streamed usage stays absent on re-adopted rows");
+	assert.equal(ledgerAgents[index].result, undefined, "streamed results stay absent on re-adopted rows");
+}
+assert.equal(ledgerAgents[0].thinkingLevel, "high");
+assert.equal(ledgerAgents[1].thinkingLevel, "min", "the dense token renders from the ledger's recorded level");
+
+// The visible tree rows carry no streaming data, so the re-adopted
+// subtree flattens row-for-row identically to the live dispatch's.
+const ledgerRows = flattenNavigatorTree(ledgerTreeTasks, createExpansionState());
+const liveRows = flattenNavigatorTree(liveTreeTasks, createExpansionState());
+assert.deepEqual(
+	ledgerRows.map((row) => [row.kind, row.id, row.glyph, row.label, row.detail]),
+	liveRows.map((row) => [row.kind, row.id, row.glyph, row.label, row.detail]),
+	"the re-adopted subtree flattens row-for-row identically to the live dispatch's",
+);
 
 console.log("periscope-navigator-tree: all assertions passed");

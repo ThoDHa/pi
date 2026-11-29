@@ -17,7 +17,23 @@
  */
 
 import assert from "node:assert/strict";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { createDispatchRegistry } from "../extensions/subagent/registry.ts";
+import {
+	absorbChildCompletions,
+	appendLedgerEntry,
+	completionFilePathFor,
+	createJobsLedger,
+	ledgerEntryToDetachedSnapshot,
+	readChildCompletionFile,
+	readJobsLedger,
+	recordLedgerPid,
+	recordLedgerSettle,
+	recordLedgerSlotStart,
+	writeJobsLedger,
+} from "../extensions/subagent/jobs-ledger.ts";
 import { buildNavigatorTasks, createExpansionState, flattenNavigatorTree, resolveDetailModel, toggleNavigatorRow } from "../extensions/periscope/navigator.ts";
 
 const NOW = 1_000_000;
@@ -348,5 +364,114 @@ assert.equal(resolveDetailModel(orphanRow, tasks).kind, "empty", "a row whose ta
 	assert.deepEqual(activityModel.activity, [], "a task model carries an empty activity list whatever its agents streamed");
 }
 // <<< EXT-22 D1
+
+// --- agent target: a re-adopted agent's detail model carries the ledger's fields (EXT-41-6) ---
+
+// The ledger side drives the real transitions a dispatch writes through
+// a true disk round-trip, then reconstructs the snapshot exactly the
+// re-adopting session does; the live twin is the exact shape
+// publishDetachedJobSnapshot publishes, streaming fields included.
+const detailLedgerDir = mkdtempSync(join(tmpdir(), "periscope-detail-ledger-"));
+const detailSessionFile = join(detailLedgerDir, "session.jsonl");
+const detailLedgerPath = join(detailLedgerDir, "session.jsonl.jobs.json");
+const detailLedger = createJobsLedger(detailSessionFile);
+const detailEntry = appendLedgerEntry(detailLedger, {
+	id: "job-41",
+	mode: "parallel",
+	agentNames: ["worker", "reviewer"],
+	taskPreview: "Task: EXT-41 reload-survivable tracking",
+	sessionFile: detailSessionFile,
+	startedAt: 90_000,
+});
+const detailWorkerResultFile = completionFilePathFor(detailLedgerPath, "job-41", 0);
+recordLedgerSlotStart(detailEntry, {
+	slot: 0,
+	agent: "worker",
+	cwd: "/repo",
+	model: "claude-opus-4-6",
+	thinkingLevel: "high",
+	resultFile: detailWorkerResultFile,
+	at: 90_000,
+});
+recordLedgerPid(detailEntry, 0, 4242, 98765);
+writeFileSync(
+	detailWorkerResultFile,
+	JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: 100_000, pid: 4242, procStartTime: 98765 }),
+	"utf8",
+);
+recordLedgerSlotStart(detailEntry, { slot: 1, agent: "reviewer", cwd: "/tmp/work", model: "claude-opus-4-6", thinkingLevel: "min", at: 90_500 });
+absorbChildCompletions(detailEntry, readChildCompletionFile);
+recordLedgerSettle(detailEntry, { status: "done", source: "parent", resultSummary: "job-41 done: 2/2 agents completed", settledAt: 122_000 });
+writeJobsLedger(detailLedgerPath, detailLedger);
+const detailLedgerSnapshot = ledgerEntryToDetachedSnapshot(readJobsLedger(detailLedgerPath).entries[0]);
+
+const detailLiveSnapshot = {
+	id: "job-41",
+	mode: "parallel",
+	status: "done",
+	agentNames: ["worker", "reviewer"],
+	taskPreview: "Task: EXT-41 reload-survivable tracking",
+	startedAt: 90_000,
+	finishedAt: 122_000,
+	agents: [
+		{
+			agent: "worker",
+			status: "done",
+			startedAt: 90_000,
+			finishedAt: 100_000,
+			cwd: "/repo",
+			model: "claude-opus-4-6",
+			thinkingLevel: "high",
+			lastActivity: "wrote the deposit",
+			usage: { input: 12_000, output: 800, cacheRead: 0, cacheWrite: 0, cost: 0.01, contextTokens: 45_000, turns: 3 },
+			result: { exitCode: 0 },
+		},
+		{ agent: "reviewer", status: "done", startedAt: 90_500, finishedAt: 122_000, cwd: "/tmp/work", model: "claude-opus-4-6", thinkingLevel: "min", result: { exitCode: 0 } },
+	],
+};
+
+const detailLedgerTasks = buildNavigatorTasks(createDispatchRegistry(), [detailLedgerSnapshot], 200_000);
+const detailLiveTasks = buildNavigatorTasks(createDispatchRegistry(), [detailLiveSnapshot], 200_000);
+const detailState = createExpansionState();
+detailState.completedExpanded = true;
+const detailExpansionRows = flattenNavigatorTree(detailLedgerTasks, detailState);
+toggleNavigatorRow(detailState, detailExpansionRows.find((row) => row.id === "t:job-41"), true);
+const liveDetailState = createExpansionState();
+liveDetailState.completedExpanded = true;
+toggleNavigatorRow(liveDetailState, flattenNavigatorTree(detailLiveTasks, liveDetailState).find((row) => row.id === "t:job-41"), true);
+const ledgerAgentRows = flattenNavigatorTree(detailLedgerTasks, detailState).filter((row) => row.kind === "agent");
+const liveAgentRows = flattenNavigatorTree(detailLiveTasks, liveDetailState).filter((row) => row.kind === "agent");
+assert.equal(ledgerAgentRows.length, 2, "the re-adopted task exposes one agent row per started slot");
+
+for (let index = 0; index < 2; index++) {
+	const ledgerModel = resolveDetailModel(ledgerAgentRows[index], detailLedgerTasks);
+	const liveModel = resolveDetailModel(liveAgentRows[index], detailLiveTasks);
+	assert.equal(ledgerModel.kind, "agent");
+	assert.equal(ledgerModel.title, liveModel.title, "the re-adopted agent's detail header matches the live dispatch's");
+	assert.equal(ledgerModel.statusText, liveModel.statusText);
+	const ledgerFields = Object.fromEntries(ledgerModel.fields.map((field) => [field.label, field.value]));
+	const liveFields = Object.fromEntries(liveModel.fields.map((field) => [field.label, field.value]));
+	for (const field of ["step", "model", "thinking", "cwd", "duration"]) {
+		assert.equal(ledgerFields[field], liveFields[field], `the re-adopted agent's ${field} field matches the live dispatch's`);
+	}
+	assert.deepEqual(ledgerModel.resultText, liveModel.resultText, "a settled re-adopted agent renders the same result line as the live dispatch's");
+	assert.deepEqual(ledgerModel.runWindow, liveModel.runWindow, "the t keybinding's run window derives from the ledger's recorded timing");
+	assert.deepEqual(ledgerModel.activity, [], "the ledger persists transitions only, so streamed activity stays off the re-adopted detail pane");
+	assert.deepEqual(ledgerModel.thinking, [], "streamed thinking stays off the re-adopted detail pane (transitions-only persistence)");
+	assert.equal(ledgerModel.usageText, undefined, "streamed usage stays off the re-adopted detail pane");
+	assert.equal(ledgerFields.tokens, undefined, "and with it the tokens header field (usage is a streaming-only field)");
+}
+const ledgerWorkerFields = Object.fromEntries(resolveDetailModel(ledgerAgentRows[0], detailLedgerTasks).fields.map((field) => [field.label, field.value]));
+assert.equal(ledgerWorkerFields.model, "claude-opus-4-6", "the model field renders from the ledger's recorded runtime");
+assert.equal(ledgerWorkerFields.thinking, "high", "the thinking field renders from the ledger's recorded level");
+assert.equal(ledgerWorkerFields.cwd, "/repo");
+assert.equal(ledgerWorkerFields.duration, "10s", "the child completion file's finish time ends the duration");
+const ledgerReviewerModel = resolveDetailModel(ledgerAgentRows[1], detailLedgerTasks);
+assert.deepEqual(ledgerReviewerModel.runWindow, { startedAt: 90_500, finishedAt: 122_000 }, "the settle cascade's slot finish scopes the run window");
+
+// The task row's member lines carry no streaming data, so they match too.
+const ledgerTaskRow = flattenNavigatorTree(detailLedgerTasks, detailState).find((row) => row.kind === "task");
+const liveTaskRow = flattenNavigatorTree(detailLiveTasks, liveDetailState).find((row) => row.kind === "task");
+assert.deepEqual(resolveDetailModel(ledgerTaskRow, detailLedgerTasks).members, resolveDetailModel(liveTaskRow, detailLiveTasks).members, "the re-adopted task row's member lines match the live dispatch's");
 
 console.log("periscope-navigator-detail: all assertions passed");
