@@ -585,7 +585,7 @@ const pidEntry = appendLedgerEntry(pidLedger, {
 });
 assert.throws(
 	() => recordLedgerPid(pidEntry, 0, 4242),
-	/a started slot/,
+	/no started slot/,
 	"a pid for a slot that never started is a wiring defect and throws",
 );
 recordLedgerSlotStart(pidEntry, { slot: 0, agent: "w", at: NOW });

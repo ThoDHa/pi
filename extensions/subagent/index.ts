@@ -73,6 +73,20 @@ import {
 	type DispatchAgentUpdate,
 	type DispatchRegistry,
 } from "./registry.ts";
+import {
+	appendLedgerEntry,
+	createJobsLedger,
+	deriveJobsLedgerPath,
+	mergeJobsLedgerState,
+	type JobsLedgerEntry,
+	type JobsLedgerFile,
+	type JobsLedgerSlotSeed,
+	readJobsLedger,
+	recordLedgerPid,
+	recordLedgerSettle,
+	recordLedgerSlotStart,
+	writeJobsLedger,
+} from "./jobs-ledger.ts";
 
 const MAX_PARALLEL_TASKS = 8;
 const MAX_CONCURRENCY = 4;
@@ -86,6 +100,10 @@ const JOBS_WAIT_MAX_TIMEOUT_S = 900;
 const JOB_ERROR_PREVIEW_CHARS = 200;
 const JOB_RESULT_CUSTOM_TYPE = "subagent-job-result";
 const FAILED_TASK_STOP_REASON = "timeout";
+// The shutdown reasons that end or replace the session identity the
+// detached jobs belong to; reload and resume are the same session
+// continuing and keep the children alive (the Q2 ruling).
+const SHUTDOWN_ABORT_REASONS = new Set<string>(["quit", "new", "fork"]);
 
 // SUBAGENT_TIMEOUT_MS raises the per-child hard timeout for legitimately
 // long single-child work; it is floored at the default so the env var
@@ -457,6 +475,7 @@ async function runSingleAgent(
 	onUpdate?: OnUpdateCallback,
 	makeDetails?: (results: SingleResult[]) => SubagentDetails,
 	parentSessionId?: string,
+	onSpawn?: (pid: number) => void,
 ): Promise<SingleResult> {
 	const agent = agents.find((a) => a.name === agentName);
 
@@ -559,6 +578,7 @@ async function runSingleAgent(
 					shell: false,
 					stdio: ["ignore", "pipe", "pipe"],
 				});
+				if (onSpawn && proc.pid !== undefined) onSpawn(proc.pid);
 				let buffer = "";
 
 				// The SIGKILL escalation is armed only while the child runs;
@@ -740,6 +760,101 @@ function createDetachedJob(id: string, mode: DetachedJob["mode"], steps: Dispatc
 	};
 }
 
+/** The ledger instance one dispatch flow writes through: the in-memory file plus its sidecar path. */
+interface JobsLedgerContext {
+	file: JobsLedgerFile;
+	path: string;
+}
+
+/**
+ * Best-effort persistence boundary for the jobs ledger: the ledger is
+ * the durability side channel behind reload-survivable tracking, never
+ * the dispatch's success path, so a failed read, merge, or write
+ * degrades this transition to in-memory-only (the live registry stays
+ * authoritative within the process) rather than failing the dispatch;
+ * the next transition's read-merge-write re-converges with whatever is
+ * on disk, and the tolerant read already treats a corrupt sidecar as
+ * absent.
+ */
+function persistJobsLedger(context: JobsLedgerContext): void {
+	try {
+		const disk = readJobsLedger(context.path);
+		writeJobsLedger(context.path, disk ? mergeJobsLedgerState(disk, context.file) : context.file);
+	} catch {
+		// Best-effort persistence; the in-memory registry carries the transition.
+	}
+}
+
+/**
+ * Run one entry-scoped transition against the context's in-memory file
+ * and persist it, best-effort: a missing context (the --no-session
+ * case) or a missing entry no-ops, and a failed mutation or write
+ * degrades this transition to in-memory-only rather than failing the
+ * dispatch the transition rides on.
+ */
+function withLedgerEntry(
+	context: JobsLedgerContext | undefined,
+	jobId: string,
+	mutate: (entry: JobsLedgerEntry) => void,
+): void {
+	if (!context) return;
+	try {
+		const entry = context.file.entries.find((candidate) => candidate.id === jobId);
+		if (!entry) return;
+		mutate(entry);
+		persistJobsLedger(context);
+	} catch {
+		// Best-effort persistence; the in-memory registry carries the transition.
+	}
+}
+
+function recordLedgerCreation(context: JobsLedgerContext | undefined, job: DetachedJob): void {
+	if (!context) return;
+	try {
+		appendLedgerEntry(context.file, {
+			id: job.id,
+			mode: job.mode,
+			agentNames: job.agentNames,
+			taskPreview: job.taskPreview,
+			sessionFile: context.file.sessionFile,
+			startedAt: job.startedAt,
+		});
+		persistJobsLedger(context);
+	} catch {
+		// Best-effort persistence; the in-memory registry carries the transition.
+	}
+}
+
+function recordLedgerSlotStartTransition(
+	context: JobsLedgerContext | undefined,
+	jobId: string,
+	seed: JobsLedgerSlotSeed,
+): void {
+	withLedgerEntry(context, jobId, (entry) => recordLedgerSlotStart(entry, seed));
+}
+
+function recordLedgerPidTransition(context: JobsLedgerContext | undefined, jobId: string, slot: number, pid: number): void {
+	withLedgerEntry(context, jobId, (entry) => recordLedgerPid(entry, slot, pid));
+}
+
+/**
+ * The settle transition, recorded by the dispatching instance's finally
+ * even when its wake is guarded dead (a shutdown in flight): the
+ * durable settle record is what a re-adopting instance delivers from,
+ * so it lands before the in-process resolve and wake run.
+ */
+function recordLedgerSettleTransition(context: JobsLedgerContext | undefined, job: DetachedJob): void {
+	withLedgerEntry(context, job.id, (entry) =>
+		recordLedgerSettle(entry, {
+			status: job.status === "failed" ? "failed" : "done",
+			source: "parent",
+			resultSummary: jobResultSummary(job),
+			settledAt: job.finishedAt,
+			error: job.error,
+		}),
+	);
+}
+
 /**
  * Per-slot live nodes of a detached job, in dispatch-slot order.
  * Nodes exist only for steps that actually started (created lazily at
@@ -805,6 +920,7 @@ async function runDetachedJob(
 	makeDetails: (results: SingleResult[]) => SubagentDetails,
 	onJobFinished: (job: DetachedJob) => void,
 	parentSessionId?: string,
+	ledgerContext?: JobsLedgerContext,
 ): Promise<void> {
 	// Per-slot live nodes the update callbacks merge into and every
 	// publication carries: the detached counterpart of the blocking
@@ -829,7 +945,24 @@ async function runDetachedJob(
 		};
 		slotNodes.set(slot, node);
 		publishDetachedJobSnapshot(job, slotNodes);
+		recordLedgerSlotStartTransition(ledgerContext, job.id, {
+			slot,
+			agent: node.agent,
+			step: node.step,
+			cwd: node.cwd,
+			model: node.model,
+			thinkingLevel: node.thinkingLevel,
+			at: node.startedAt,
+		});
 		return node;
+	};
+	// The child pid surfaces synchronously at spawn and lands in the
+	// ledger slot node, the spawn fact liveness classification at
+	// re-adoption consumes; the snapshot node shape stays pid-free by
+	// design (the ledger is the durable seam, the snapshots stay the
+	// live display shapes).
+	const recordSlotPid = (slot: number) => (pid: number) => {
+		recordLedgerPidTransition(ledgerContext, job.id, slot, pid);
 	};
 	const publishSlotUpdate = (slot: number, result: SingleResult) => {
 		mergeAgentUpdate(startSlot(slot), agentUpdateFromResult(result, steps[slot].cwd ?? defaultCwd, Date.now()));
@@ -860,6 +993,7 @@ async function runDetachedJob(
 					slotUpdate(slot),
 					makeDetails,
 					parentSessionId,
+					recordSlotPid(slot),
 				);
 			});
 			results.forEach((result, slot) => publishSlotUpdate(slot, result));
@@ -882,6 +1016,7 @@ async function runDetachedJob(
 					slotUpdate(i),
 					makeDetails,
 					parentSessionId,
+					recordSlotPid(i),
 				);
 				results.push(result);
 				publishSlotUpdate(i, result);
@@ -903,6 +1038,7 @@ async function runDetachedJob(
 				slotUpdate(0),
 				makeDetails,
 				parentSessionId,
+				recordSlotPid(0),
 			);
 			results = [result];
 			publishSlotUpdate(0, result);
@@ -915,6 +1051,7 @@ async function runDetachedJob(
 	} finally {
 		job.finishedAt = Date.now();
 		publishDetachedJobSnapshot(job, slotNodes);
+		recordLedgerSettleTransition(ledgerContext, job);
 		job.resolveDone();
 		onJobFinished(job);
 	}
@@ -1037,6 +1174,25 @@ export default function (pi: ExtensionAPI) {
 		}
 	};
 
+	// The jobs ledger instance this extension instance writes through,
+	// keyed to the session file the dispatch executes under: derived
+	// lazily at the first detached dispatch (nothing writes a ledger for
+	// a session that never dispatches), re-keyed when the session file
+	// changes, and absent for the ephemeral --no-session case, whose
+	// undefined session file keeps every transition in memory only.
+	let jobsLedgerContext: JobsLedgerContext | undefined;
+	const ensureJobsLedgerContext = (sessionFile: string | undefined): JobsLedgerContext | undefined => {
+		if (!sessionFile) {
+			jobsLedgerContext = undefined;
+			return undefined;
+		}
+		const ledgerPath = deriveJobsLedgerPath(sessionFile);
+		if (jobsLedgerContext?.file.sessionFile !== sessionFile && ledgerPath) {
+			jobsLedgerContext = { file: createJobsLedger(sessionFile), path: ledgerPath };
+		}
+		return jobsLedgerContext;
+	};
+
 	// Completion wake: when a detached job finishes, deliver its result with one
 	// triggered turn. The check defers to a macrotask so an in-flight jobs wait,
 	// which collects in microtasks after resolveDone, keeps owning delivery for
@@ -1069,12 +1225,30 @@ export default function (pi: ExtensionAPI) {
 		dispatchState.detachedJobs.length = 0;
 		nextJobId = 1;
 		shuttingDown = false;
+		// The ledger context retires with the job state it tracks, so a
+		// reused job id in the next session never collides with this
+		// session's in-memory entries; the next dispatch re-derives it.
+		jobsLedgerContext = undefined;
 	});
 
-	pi.on("session_shutdown", async () => {
+	// The abort scope follows the shutdown reason (the Q2 ruling): a
+	// reload or resume is the same session identity continuing, so its
+	// running children survive the instance swap, the old instance's
+	// settle path still records their outcome in the ledger, and
+	// re-adoption on the next load re-attaches them; kill-on-reload is
+	// the status quo this replaces, the one that emptied the strip
+	// across a /reload. Quit, new, and fork end or replace the session
+	// identity the jobs belong to, so their children abort. The exit
+	// handler membership retires with the children it would SIGTERM;
+	// at reload and resume it stays, so a later clean process exit still
+	// SIGTERMs the survivors. shuttingDown stays unconditional: the old
+	// instance's wake is dead under every reason.
+	pi.on("session_shutdown", async (event) => {
 		shuttingDown = true;
-		killRunningJobs();
-		activeJobRegistries.delete(jobs);
+		if (SHUTDOWN_ABORT_REASONS.has(event.reason)) {
+			killRunningJobs();
+			activeJobRegistries.delete(jobs);
+		}
 	});
 
 	// Settle-time fallback: completion normally delivers results via the wake,
@@ -1348,7 +1522,19 @@ export default function (pi: ExtensionAPI) {
 				const job = createDetachedJob(`job-${nextJobId++}`, mode, steps);
 				jobs.set(job.id, job);
 				publishDetachedJobSnapshot(job, new Map());
-				void runDetachedJob(job, steps, agents, dispatchDefaults, ctx.cwd, makeDetails(mode), wakeOnCompletion, parentSessionId);
+				const ledgerContext = ensureJobsLedgerContext(ctx.sessionManager?.getSessionFile());
+				recordLedgerCreation(ledgerContext, job);
+				void runDetachedJob(
+					job,
+					steps,
+					agents,
+					dispatchDefaults,
+					ctx.cwd,
+					makeDetails(mode),
+					wakeOnCompletion,
+					parentSessionId,
+					ledgerContext,
+				);
 				return {
 					content: [
 						{

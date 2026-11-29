@@ -173,6 +173,12 @@ export async function load(url, context, next) {
 		return { stubPi, handlers, tools, messages };
 	}
 
+	function loadFactory() {
+		const factory = makeStubPi();
+		subagent.default(factory.stubPi);
+		return factory;
+	}
+
 	function makeCtx(sessionFile) {
 		return {
 			cwd: fixtureDir,
@@ -236,8 +242,7 @@ export async function load(url, context, next) {
 
 	resetSharedSnapshots();
 	const sessionA = path.join(fixtureDir, "session-a.jsonl");
-	const factoryA = makeStubPi();
-	subagent.default(factoryA.stubPi);
+	const factoryA = loadFactory();
 	const startedA = await dispatchDetached(factoryA.tools, makeCtx(sessionA), "wiring quick task");
 	check(
 		"the dispatch reports the detached job started",
@@ -267,8 +272,7 @@ export async function load(url, context, next) {
 
 	resetSharedSnapshots();
 	const sessionB = path.join(fixtureDir, "session-b.jsonl");
-	const factoryB = makeStubPi();
-	subagent.default(factoryB.stubPi);
+	const factoryB = loadFactory();
 	await dispatchDetached(factoryB.tools, makeCtx(sessionB), "wiring-hang quit task");
 	const entryB = await waitFor("the hang job's slot pid", () => {
 		const entry = ledgerEntry(sessionB, "job-1");
@@ -294,8 +298,7 @@ export async function load(url, context, next) {
 
 	resetSharedSnapshots();
 	const sessionC = path.join(fixtureDir, "session-c.jsonl");
-	const factoryC = makeStubPi();
-	subagent.default(factoryC.stubPi);
+	const factoryC = loadFactory();
 	await dispatchDetached(factoryC.tools, makeCtx(sessionC), "wiring-hang reload task");
 	const entryC = await waitFor("the reload job's slot pid", () => {
 		const entry = ledgerEntry(sessionC, "job-1");
@@ -321,8 +324,7 @@ export async function load(url, context, next) {
 
 	resetSharedSnapshots();
 	const sessionD = path.join(fixtureDir, "session-d.jsonl");
-	const factoryD = makeStubPi();
-	subagent.default(factoryD.stubPi);
+	const factoryD = loadFactory();
 	await dispatchDetached(factoryD.tools, makeCtx(sessionD), "wiring-hang resume task");
 	const entryD = await waitFor("the resume job's slot pid", () => {
 		const entry = ledgerEntry(sessionD, "job-1");
@@ -340,8 +342,7 @@ export async function load(url, context, next) {
 	for (const reason of ["new", "fork"]) {
 		resetSharedSnapshots();
 		const sessionX = path.join(fixtureDir, `session-${reason}.jsonl`);
-		const factoryX = makeStubPi();
-		subagent.default(factoryX.stubPi);
+		const factoryX = loadFactory();
 		await dispatchDetached(factoryX.tools, makeCtx(sessionX), `wiring-hang ${reason} task`);
 		const entryX = await waitFor(`the ${reason} job's slot pid`, () => {
 			const entry = ledgerEntry(sessionX, "job-1");
@@ -361,8 +362,7 @@ export async function load(url, context, next) {
 
 	resetSharedSnapshots();
 	const ledgersBefore = new Set(fs.readdirSync(fixtureDir).filter((name) => name.endsWith(".jobs.json")));
-	const factoryE = makeStubPi();
-	subagent.default(factoryE.stubPi);
+	const factoryE = loadFactory();
 	const startedE = await dispatchDetached(factoryE.tools, makeCtx(undefined), "wiring quick task");
 	check(
 		"the ephemeral dispatch still reports the detached job started",

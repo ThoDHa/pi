@@ -29,6 +29,23 @@
  * entries whose recognized fields are malformed are dropped rather
  * than allowed to crash a session start.
  *
+ * Multi-writer convergence: the ledger is a per-session sidecar (one
+ * file per session identity), so two different sessions never share a
+ * file and need no cross-session protocol. Two instances of the SAME
+ * session can write one sidecar concurrently (the old and new
+ * extension instance straddling a same-process reload, or two
+ * processes resuming one session), and they converge by
+ * read-merge-write: before its atomic rename, every writer reconciles
+ * its in-memory state with the on-disk file through
+ * mergeJobsLedgerState, a field-wise union in which a sibling's
+ * entries, settle records, collected flags, and slot pids survive a
+ * stale writer, and a sidecar whose envelope names a different
+ * session identity is foreign residue that the writer replaces rather
+ * than merges. Same-process writers cannot interleave (the read and
+ * the write are synchronous on one thread); across processes the
+ * merge window is best-effort, the documented residual of the
+ * single-writer assumption the task's risk register scopes.
+ *
  * Dependency-free by design (no pi imports) so plain-node suites can
  * exercise the lifecycle directly.
  */
@@ -265,6 +282,18 @@ export function recordLedgerSlotStart(entry: JobsLedgerEntry, seed: JobsLedgerSl
 }
 
 /**
+ * Record the spawn pid on a slot node that slot start already created.
+ * Throws when the slot never started: a pid for an unstarted slot is a
+ * wiring defect that would strand liveness classification, the same
+ * discipline appendLedgerEntry applies to duplicate ids.
+ */
+export function recordLedgerPid(entry: JobsLedgerEntry, slot: number, pid: number): void {
+	const node = entry.slots.find((candidate) => candidate.slot === slot);
+	if (!node) throw new Error(`recordLedgerPid: job ${entry.id} has no started slot ${slot}`);
+	node.pid = pid;
+}
+
+/**
  * Record the settle transition: attach the settle record, close the
  * job's status and finishedAt, and cascade still-running slots to the
  * job's outcome — the same convention the snapshot rendering applies
@@ -423,9 +452,107 @@ export function classifyLedgerEntry(
 	return { entry, klass, liveSlots, deadSlots, unstartedSlots };
 }
 
-/** Classify every entry of a ledger, in file order. */
+/**
+ * Classify every entry of a ledger, in file order.
+ */
 export function classifyLedgerEntries(ledger: JobsLedgerFile, isAlive?: LivenessChecker): LedgerEntryClassification[] {
 	return ledger.entries.map((entry) => classifyLedgerEntry(entry, isAlive));
+}
+
+/**
+ * Converge a writer's in-memory ledger state with the on-disk state a
+ * sibling instance on the same session identity may have advanced
+ * while this writer held stale state: the field-wise union the
+ * read-merge-write discipline runs before every atomic write. Disk-only
+ * entries are the sibling's and ride through; memory-only entries are
+ * appended; a shared entry merges field-wise so nothing a sibling
+ * recorded regresses: the terminal status wins over a stale running
+ * one, the settle record survives whichever side holds it (memory's
+ * own observation wins when both hold one, matching the settle's
+ * exactly-once write), collected unions, and slots union by index with
+ * defined spawn facts and terminal outcomes preferred. A sidecar whose
+ * envelope names a different session identity is foreign residue on
+ * this identity's path, and the writer's own state replaces it whole.
+ */
+export function mergeJobsLedgerState(disk: JobsLedgerFile, memory: JobsLedgerFile): JobsLedgerFile {
+	const merged = createJobsLedger(memory.sessionFile);
+	if (disk.sessionFile !== memory.sessionFile) {
+		merged.entries.push(...memory.entries);
+		return merged;
+	}
+	const memoryById = new Map(memory.entries.map((entry) => [entry.id, entry]));
+	for (const diskEntry of disk.entries) {
+		const memoryEntry = memoryById.get(diskEntry.id);
+		merged.entries.push(memoryEntry ? mergeLedgerEntries(diskEntry, memoryEntry) : diskEntry);
+	}
+	const carriedIds = new Set(disk.entries.map((entry) => entry.id));
+	for (const memoryEntry of memory.entries) {
+		if (!carriedIds.has(memoryEntry.id)) merged.entries.push(memoryEntry);
+	}
+	return merged;
+}
+
+/** Field-wise union of one entry both sides hold; identity fields are equal in practice and memory's copy wins. */
+function mergeLedgerEntries(disk: JobsLedgerEntry, memory: JobsLedgerEntry): JobsLedgerEntry {
+	const merged: JobsLedgerEntry = {
+		id: memory.id,
+		mode: memory.mode,
+		status: memory.status !== "running" ? memory.status : disk.status,
+		agentNames: [...memory.agentNames],
+		taskPreview: memory.taskPreview,
+		startedAt: memory.startedAt,
+		sessionFile: memory.sessionFile,
+		slots: mergeLedgerSlots(disk.slots, memory.slots),
+		collected: disk.collected || memory.collected,
+	};
+	const finishedAt = memory.finishedAt ?? disk.finishedAt;
+	if (finishedAt !== undefined) merged.finishedAt = finishedAt;
+	const settle = memory.settle ?? disk.settle;
+	if (settle !== undefined) merged.settle = settle;
+	return merged;
+}
+
+/** Union of the slot lists both sides hold, by slot index, in memory order with disk-only slots appended. */
+function mergeLedgerSlots(disk: JobsLedgerSlot[], memory: JobsLedgerSlot[]): JobsLedgerSlot[] {
+	const diskByIndex = new Map(disk.map((slot) => [slot.slot, slot]));
+	const merged = memory.map((memorySlot) => {
+		const diskSlot = diskByIndex.get(memorySlot.slot);
+		return diskSlot ? mergeLedgerSlot(diskSlot, memorySlot) : memorySlot;
+	});
+	const carriedIndexes = new Set(memory.map((slot) => slot.slot));
+	for (const diskSlot of disk) {
+		if (!carriedIndexes.has(diskSlot.slot)) merged.push(diskSlot);
+	}
+	return merged;
+}
+
+/** Field-wise union of one slot both sides hold; a defined spawn fact or terminal outcome wins over its absence. */
+function mergeLedgerSlot(disk: JobsLedgerSlot, memory: JobsLedgerSlot): JobsLedgerSlot {
+	const merged: JobsLedgerSlot = {
+		slot: memory.slot,
+		agent: memory.agent,
+		status: memory.status !== "running" ? memory.status : disk.status,
+		startedAt: memory.startedAt,
+	};
+	const step = memory.step ?? disk.step;
+	if (step !== undefined) merged.step = step;
+	const pid = memory.pid ?? disk.pid;
+	if (pid !== undefined) merged.pid = pid;
+	const cwd = memory.cwd ?? disk.cwd;
+	if (cwd !== undefined) merged.cwd = cwd;
+	const model = memory.model ?? disk.model;
+	if (model !== undefined) merged.model = model;
+	const thinkingLevel = memory.thinkingLevel ?? disk.thinkingLevel;
+	if (thinkingLevel !== undefined) merged.thinkingLevel = thinkingLevel;
+	const resultFile = memory.resultFile ?? disk.resultFile;
+	if (resultFile !== undefined) merged.resultFile = resultFile;
+	const finishedAt = memory.finishedAt ?? disk.finishedAt;
+	if (finishedAt !== undefined) merged.finishedAt = finishedAt;
+	const exitCode = memory.exitCode ?? disk.exitCode;
+	if (exitCode !== undefined) merged.exitCode = exitCode;
+	const stopReason = memory.stopReason ?? disk.stopReason;
+	if (stopReason !== undefined) merged.stopReason = stopReason;
+	return merged;
 }
 
 /**
