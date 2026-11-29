@@ -493,6 +493,55 @@ function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
 }
 
 /**
+ * Read a child completion file (the JSON settle payload a provisioned
+ * child writes to its env-named result path) into the absorb input, or
+ * null whenever the file does not yield a usable payload: missing,
+ * unparseable, wrong shape, or missing the exit code. The tolerance
+ * mirrors the ledger read: a bad completion file must never crash a
+ * session start; the slot simply stays running and the entry classifies
+ * by pid liveness. Optional fields are taken only when correctly typed;
+ * a wrong-typed stopReason or finishedAt drops, the exit code decides.
+ */
+export function readChildCompletionFile(resultFile: string): JobsLedgerChildCompletion | null {
+	let raw: string;
+	try {
+		raw = readFileSync(resultFile, "utf8");
+	} catch {
+		return null;
+	}
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(raw);
+	} catch {
+		return null;
+	}
+	if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return null;
+	const record = parsed as Record<string, unknown>;
+	const exitCode = record.exitCode;
+	if (typeof exitCode !== "number") return null;
+	const completion: JobsLedgerChildCompletion = { exitCode };
+	if (typeof record.stopReason === "string") completion.stopReason = record.stopReason;
+	if (typeof record.finishedAt === "number") completion.finishedAt = record.finishedAt;
+	return completion;
+}
+
+/**
+ * Whether a re-adopted job that never settled has outlived the settle
+ * bound: the watcher's never-settle backstop and the pid-reuse
+ * mitigation's second half. A child that probed alive only because its
+ * pid was recycled, or that is wedged past every timeout the dispatch
+ * flow enforces, must fall to dead-entry finalization instead of
+ * holding a cap slot forever; a settled entry never exceeds the bound
+ * whatever its age, because its outcome already exists. The bound
+ * itself is the caller's choice (the dispatch hard timeout), kept out
+ * of the ledger module so the predicate stays pure and injectable.
+ */
+export function settleBoundExceeded(entry: JobsLedgerEntry, now: number, boundMs: number): boolean {
+	if (entry.settle) return false;
+	return now - entry.startedAt > boundMs;
+}
+
+/**
  * Classify one entry for re-adoption: a settle record decides
  * ("settled" — deliver or clean by the collected flag); otherwise any
  * alive slot pid makes the entry "live" (re-adopt), and an entry with

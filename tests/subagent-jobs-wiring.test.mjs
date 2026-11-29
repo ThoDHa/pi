@@ -1047,9 +1047,22 @@ export async function load(url, context, next) {
 	factoryExit2.handlers.session_start({ reason: "reload" }, makeCtx(sessionExit));
 	check("the re-adopted survivor is running before the exit handler runs", pidAlive(pidExit), true);
 	if (exitListener) exitListener();
-	const settledExit = await waitFor("the exit-backstop settle record", () => ledgerEntry(sessionExit, "job-1")?.settle ?? null);
-	check("the process-exit handler aborts the re-adopted session's survivor", settledExit.status, "failed");
+	// The abort reaches the survivor twice over: the old instance's
+	// controller kills the child through its own spawn wiring, and the
+	// adopted controller's pid binding SIGTERMs the recorded pid. The old
+	// instance's finally writes the parent settle, and the watcher the
+	// adoption armed delivers it to this instance — the settle record's
+	// own lifecycle ends at that delivery (the collected mark prunes the
+	// entry on the same write), so the abort is observed through the
+	// delivery and the death, the windows that exist.
+	await waitFor("the exit-backstop delivery", () => (factoryExit2.messages.length > 0 ? true : null));
+	check(
+		"the process-exit handler aborts the re-adopted session's survivor",
+		(factoryExit2.messages[0]?.message?.content ?? "").includes("job-1") && (factoryExit2.messages[0]?.message?.content ?? "").includes("failed"),
+		true,
+	);
 	await waitFor("the exit-backstop child's death", () => (!pidAlive(pidExit) ? true : null));
+	await waitFor("the delivered exit-backstop entry pruning", () => (readLedger(sessionExit)?.entries?.length === 0 ? true : null));
 	await factoryExit2.handlers.session_shutdown({ reason: "quit" });
 
 	// --- the settle, watcher, and shutdown paths all retire the registry (structural pins) ---
@@ -1075,7 +1088,7 @@ export async function load(url, context, next) {
 	);
 	check(
 		"the adopted job's abort controller binds the recorded child pids",
-		indexSource.includes('abort.signal.addEventListener("abort"'),
+		indexSource.includes("const childPids = entry.slots") && indexSource.includes('process.kill(pid, "SIGTERM")'),
 		true,
 	);
 
