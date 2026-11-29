@@ -33,6 +33,7 @@ import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { fileURLToPath } from "node:url";
 import type { AgentToolResult, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { Message } from "@earendil-works/pi-ai";
 import { StringEnum } from "@earendil-works/pi-ai";
@@ -47,6 +48,7 @@ import {
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
 import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.ts";
+import { COMPLETION_FILE_ENV } from "./completion-writer.ts";
 import { releasePromptDir, writePromptToTempFile } from "./prompt-temp.ts";
 import { childProvisioningEnv } from "../fence-ask/ask-wire.ts";
 import { ensureForwardingServer } from "../fence-ask/serve.ts";
@@ -78,9 +80,11 @@ import {
 	appendLedgerEntry,
 	classifyLedgerEntries,
 	classifyLedgerEntry,
+	completionFilePathFor,
 	createJobsLedger,
 	defaultLivenessChecker,
 	deriveJobsLedgerPath,
+	isJobsLedgerFamilyFilename,
 	type JobsLedgerEntry,
 	type JobsLedgerFile,
 	type JobsLedgerSlotSeed,
@@ -108,6 +112,12 @@ const JOBS_WAIT_MAX_TIMEOUT_S = 900;
 const JOB_ERROR_PREVIEW_CHARS = 200;
 const JOB_RESULT_CUSTOM_TYPE = "subagent-job-result";
 const FAILED_TASK_STOP_REASON = "timeout";
+// The completion-writer extension loaded into provisioned detached
+// children via -e, resolved beside this module the way workspace-fence
+// resolves its vendor assets: an absolute path, stable across any child
+// cwd, naming the child side of the uniform reload-and-restart settle
+// convention.
+const COMPLETION_WRITER_PATH = fileURLToPath(new URL("./completion-writer.ts", import.meta.url));
 // Fallback cadence for the re-armed completion watcher's slow tick. The
 // fs.watch fast path on the ledger's directory is the primary signal; the
 // unref'd interval exists for the events fs.watch cannot see (a child
@@ -495,6 +505,7 @@ async function runSingleAgent(
 	makeDetails?: (results: SingleResult[]) => SubagentDetails,
 	parentSessionId?: string,
 	onSpawn?: (pid: number) => void,
+	completionFile?: string,
 ): Promise<SingleResult> {
 	const agent = agents.find((a) => a.name === agentName);
 
@@ -513,6 +524,13 @@ async function runSingleAgent(
 	}
 
 	const args: string[] = ["--mode", "json", "-p", "--no-session"];
+	// Completion provisioning (the uniform reload-and-restart settle
+	// convention's child side): a provisioned child gets the writer
+	// extension and the env-named file path together, so only provisioned
+	// children load the writer and only they can write a settle record.
+	// Blocking dispatches and ephemeral runs pass no path and keep
+	// today's exact child shape.
+	if (completionFile !== undefined) args.push("-e", COMPLETION_WRITER_PATH);
 	const { model, thinkingLevel } = resolveDispatchRuntime(agent, dispatchDefaults);
 	if (model) args.push("--model", model);
 	if (thinkingLevel) args.push("--thinking", thinkingLevel);
@@ -582,6 +600,7 @@ async function runSingleAgent(
 		};
 		if (inheritedRootsValue.length > 0) childEnv[EXTRA_ROOTS_ENV] = inheritedRootsValue;
 		else delete childEnv[EXTRA_ROOTS_ENV];
+		if (completionFile !== undefined) childEnv[COMPLETION_FILE_ENV] = completionFile;
 		// The invocation resolution stays ahead of registration: it is the
 		// last fallible step, and a throw here must leave no live token
 		// behind, per the same ordering rule the env fragment follows.
@@ -1019,6 +1038,12 @@ async function runDetachedJob(
 	const slotNodes = new Map<number, DispatchAgentNode>();
 	const resolveSlotRuntime = (slot: number) =>
 		resolveDispatchRuntime(agents.find((candidate) => candidate.name === steps[slot].agent), dispatchDefaults);
+	// The slot's completion-file path: derived from the ledger for every
+	// dispatched slot of a session-tracked job (the ledger entry names the
+	// file its child writes) and absent for the ephemeral --no-session
+	// run, which has no ledger and no re-adopting reader to serve.
+	const slotCompletionFile = (slot: number): string | undefined =>
+		ledgerContext ? completionFilePathFor(ledgerContext.path, job.id, slot) : undefined;
 	const startSlot = (slot: number): DispatchAgentNode => {
 		const existing = slotNodes.get(slot);
 		if (existing) return existing;
@@ -1039,6 +1064,7 @@ async function runDetachedJob(
 			cwd: node.cwd,
 			model: node.model,
 			thinkingLevel: node.thinkingLevel,
+			resultFile: slotCompletionFile(slot),
 			at: node.startedAt,
 		});
 		return node;
@@ -1081,6 +1107,7 @@ async function runDetachedJob(
 					makeDetails,
 					parentSessionId,
 					recordSlotPid(slot),
+					slotCompletionFile(slot),
 				);
 			});
 			results.forEach((result, slot) => publishSlotUpdate(slot, result));
@@ -1104,6 +1131,7 @@ async function runDetachedJob(
 					makeDetails,
 					parentSessionId,
 					recordSlotPid(i),
+					slotCompletionFile(i),
 				);
 				results.push(result);
 				publishSlotUpdate(i, result);
@@ -1126,6 +1154,7 @@ async function runDetachedJob(
 				makeDetails,
 				parentSessionId,
 				recordSlotPid(0),
+				slotCompletionFile(0),
 			);
 			results = [result];
 			publishSlotUpdate(0, result);
@@ -1281,7 +1310,7 @@ function armJobsWatcher(ledgerPath: string, tick: () => void): void {
 	handle.timer.unref?.();
 	try {
 		handle.ledgerWatcher = fs.watch(path.dirname(ledgerPath), (_eventType, filename) => {
-			if (filename !== null && filename !== path.basename(ledgerPath)) return;
+			if (filename !== null && !isJobsLedgerFamilyFilename(ledgerPath, filename)) return;
 			if (handle.resolveTick) handle.resolveTick();
 		});
 		handle.ledgerWatcher.unref?.();
@@ -1462,6 +1491,20 @@ export default function (pi: ExtensionAPI) {
 		let settled = false;
 		for (const job of jobs.values()) {
 			if (job.status !== "running") continue;
+			// The reload straddle's ownership rule: while another in-process
+			// registry still holds this job running, that instance's closures
+			// own the settle end to end, and a provisioned child's completion
+			// file lands before the close that triggers their settle write;
+			// absorbing it here would replace the full parent summary with
+			// the absorb shape. The guard lifts once the sibling's job
+			// settles, and the next tick applies its disk settle below.
+			let siblingOwns = false;
+			for (const registry of activeJobRegistries) {
+				if (registry === jobs) continue;
+				const sibling = registry.get(job.id);
+				if (sibling && sibling !== job && sibling.status === "running") siblingOwns = true;
+			}
+			if (siblingOwns) continue;
 			const diskEntry = diskById.get(job.id);
 			if (!diskEntry) continue;
 			const contextEntry = context.file.entries.find((candidate) => candidate.id === job.id);

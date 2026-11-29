@@ -51,7 +51,7 @@
  */
 
 import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
-import { dirname } from "node:path";
+import { basename, dirname } from "node:path";
 import type { DetachedJobSnapshot, DispatchAgentNode } from "./registry.ts";
 
 /** Current ledger schema version; a reader passes unknown versions through. */
@@ -282,6 +282,32 @@ export interface LedgerEntryClassification {
 export function deriveJobsLedgerPath(sessionFile: string | undefined): string | undefined {
 	if (!sessionFile) return undefined;
 	return `${sessionFile}${JOBS_LEDGER_FILE_SUFFIX}`;
+}
+
+/**
+ * Name one dispatch slot's completion file: a per-slot sibling of the
+ * ledger (ledger path, then the completion marker, job id, slot index).
+ * The spawn site provisions the child's env with exactly this path and
+ * records it on the slot node, so the ledger entry always names the file
+ * its child writes and the re-adopting reader reads the path the entry
+ * carries rather than re-deriving one.
+ */
+export function completionFilePathFor(ledgerPath: string, jobId: string, slot: number): string {
+	return `${ledgerPath}.completion.${jobId}.${slot}.json`;
+}
+
+/**
+ * Whether a filename reported by a directory watch belongs to the jobs
+ * family of one ledger: the ledger's own basename (its atomic
+ * rename-over is the settle fast path) or any slot completion file the
+ * derivation above produces (the provisioned child's write is the
+ * child-side fast path). Everything else in the shared session
+ * directory, including the ledger write's own temp residue and every
+ * sibling session's files, is not family and must not wake the tick.
+ */
+export function isJobsLedgerFamilyFilename(ledgerPath: string, filename: string): boolean {
+	const ledgerBasename = basename(ledgerPath);
+	return filename === ledgerBasename || filename.startsWith(`${ledgerBasename}.completion.`);
 }
 
 /**
