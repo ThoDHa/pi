@@ -1228,8 +1228,6 @@ interface JobsWatcherHandle {
 	timer: ReturnType<typeof setInterval> | null;
 	/** The directory watch over the ledger's parent, null when closed or failed. */
 	ledgerWatcher: fs.FSWatcher | null;
-	/** The ledger path the handles were opened for. */
-	ledgerPath: string | null;
 }
 
 declare global {
@@ -1240,7 +1238,7 @@ declare global {
 }
 
 function jobsWatcherHandle(): JobsWatcherHandle {
-	globalThis.__piSubagentJobsWatcher ??= { resolveTick: null, timer: null, ledgerWatcher: null, ledgerPath: null };
+	globalThis.__piSubagentJobsWatcher ??= { resolveTick: null, timer: null, ledgerWatcher: null };
 	return globalThis.__piSubagentJobsWatcher;
 }
 
@@ -1261,7 +1259,6 @@ function disarmJobsWatcher(): void {
 		handle.ledgerWatcher = null;
 	}
 	handle.resolveTick = null;
-	handle.ledgerPath = null;
 }
 
 /**
@@ -1277,7 +1274,6 @@ function disarmJobsWatcher(): void {
 function armJobsWatcher(ledgerPath: string, tick: () => void): void {
 	const handle = jobsWatcherHandle();
 	disarmJobsWatcher();
-	handle.ledgerPath = ledgerPath;
 	handle.resolveTick = tick;
 	handle.timer = setInterval(() => {
 		if (handle.resolveTick) handle.resolveTick();
