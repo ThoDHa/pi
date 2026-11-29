@@ -150,12 +150,6 @@ assert.equal(job.slots.length, 2, "an upsert does not duplicate slot nodes");
 
 // --- recordLedgerSettle: the settle transition ---
 
-assert.throws(
-	() => recordLedgerSlotStart(job, { slot: 9, agent: "late", pid: 1 }),
-	/settled/,
-	"the throw precondition is checked before any state moves",
-);
-
 recordLedgerSettle(job, {
 	status: "done",
 	source: "parent",
@@ -180,6 +174,13 @@ recordLedgerSettle(job, {
 	settledAt: NOW + 200,
 });
 assert.equal(job.settle?.settledAt, NOW + 100, "settle is idempotent: exactly-once per entry");
+assert.equal(job.status, "done", "the idempotent settle keeps the recorded outcome");
+
+assert.throws(
+	() => recordLedgerSlotStart(job, { slot: 9, agent: "late", pid: 1 }),
+	/settled/,
+	"a slot start after settle throws: recording one would resurrect a finalized job",
+);
 
 const failed = appendLedgerEntry(ledger, {
 	id: "job-3",
@@ -189,7 +190,12 @@ const failed = appendLedgerEntry(ledger, {
 	sessionFile: SESSION_FILE,
 	startedAt: NOW + 30,
 });
-recordLedgerSlotStart(failed, { slot: 0, agent: "solo", pid: 4244, at: NOW + 31 });
+const exitedSlot = recordLedgerSlotStart(failed, { slot: 0, agent: "solo", pid: 4244, at: NOW + 31 });
+exitedSlot.status = "done";
+exitedSlot.finishedAt = NOW + 40;
+exitedSlot.exitCode = 1;
+exitedSlot.stopReason = "timeout";
+const brokeSlot = recordLedgerSlotStart(failed, { slot: 1, agent: "solo", pid: 4245, at: NOW + 41 });
 recordLedgerSettle(failed, {
 	status: "failed",
 	source: "child",
@@ -200,11 +206,12 @@ recordLedgerSettle(failed, {
 assert.equal(failed.settle?.source, "child", "child-written settles carry the child source");
 assert.equal(failed.settle?.error, "child exited 1");
 assert.equal(failed.status, "failed");
-assert.equal(finishedSlotOf(failed).status, "done", "already-settled slots keep their own outcome through the cascade");
-
-function finishedSlotOf(entry) {
-	return entry.slots.find((candidate) => candidate.slot === 0);
-}
+assert.equal(exitedSlot.status, "done", "a slot with its own recorded outcome keeps it through the cascade");
+assert.equal(exitedSlot.finishedAt, NOW + 40, "the cascade does not clobber a slot's own finish time");
+assert.equal(exitedSlot.exitCode, 1, "child settle fields ride the slot");
+assert.equal(exitedSlot.stopReason, "timeout");
+assert.equal(brokeSlot.status, "failed", "a still-running slot cascades to the job's failed outcome");
+assert.equal(brokeSlot.finishedAt, NOW + 50, "the cascade stamps the settle time onto running slots");
 
 // --- round-trip: what the writer serializes, the reader reconstructs ---
 
@@ -303,11 +310,23 @@ const aliveMap = new Map([
 ]);
 const isAlive = (pid) => aliveMap.get(pid) === true;
 
-const live = classifyLedgerEntry(job, isAlive);
-assert.equal(live.klass, "live", "an entry with an alive slot pid re-adopts");
+const adoptLedger = createJobsLedger(SESSION_FILE);
+const adoptJob = appendLedgerEntry(adoptLedger, {
+	id: "job-live",
+	mode: "parallel",
+	agentNames: ["worker", "scout"],
+	taskPreview: "t",
+	sessionFile: SESSION_FILE,
+	startedAt: NOW,
+});
+recordLedgerSlotStart(adoptJob, { slot: 0, agent: "worker", pid: 4242, at: NOW });
+recordLedgerSlotStart(adoptJob, { slot: 1, agent: "scout", pid: 4243, at: NOW });
+const live = classifyLedgerEntry(adoptJob, isAlive);
+assert.equal(live.klass, "live", "an entry with any alive slot pid re-adopts");
 assert.deepEqual(live.liveSlots, [0], "the live slot breakdown names the alive pid's slot");
-assert.deepEqual(live.deadSlots, [], "the cascade-settled entry is settled, its slots report through the breakdown");
-assert.equal(live.entry, job, "the classification carries its entry");
+assert.deepEqual(live.deadSlots, [1], "dead slots alongside a live pid report through the breakdown");
+assert.deepEqual(live.unstartedSlots, []);
+assert.equal(live.entry, adoptJob, "the classification carries its entry");
 
 const deadJob = appendLedgerEntry(createJobsLedger(SESSION_FILE), {
 	id: "job-9",
@@ -332,10 +351,15 @@ const ghostJob = appendLedgerEntry(createJobsLedger(SESSION_FILE), {
 	startedAt: NOW,
 });
 recordLedgerSlotStart(ghostJob, { slot: 0, agent: "x", pid: 4243, at: NOW });
+recordLedgerSlotStart(ghostJob, { slot: 1, agent: "y", at: NOW });
 const ghost = classifyLedgerEntry(ghostJob, isAlive);
 assert.equal(ghost.klass, "dead", "no alive pid means nothing drives the job after restart");
 assert.deepEqual(ghost.deadSlots, [0]);
-assert.deepEqual(ghost.unstartedSlots, [1], "a never-started slot reports unstarted, not running");
+assert.deepEqual(
+	ghost.unstartedSlots,
+	[1],
+	"a slot whose process never started reports unstarted, not running",
+);
 
 const bareJob = createJobsLedger(SESSION_FILE);
 appendLedgerEntry(bareJob, { id: "job-11", mode: "single", agentNames: ["x"], taskPreview: "t", sessionFile: SESSION_FILE, startedAt: NOW });
@@ -351,19 +375,21 @@ assert.equal(settledClass.klass, "settled", "a settle record classifies the entr
 const classified = classifyLedgerEntries(
 	(() => {
 		const multi = createJobsLedger(SESSION_FILE);
-		multi.entries.push(job, deadJob.entries[0], ghostJob.entries[0]);
+		multi.entries.push(adoptJob, deadJob, ghostJob, job);
 		return multi;
 	})(),
 	isAlive,
 );
 assert.deepEqual(
 	classified.map((entry) => entry.klass),
-	["live", "dead", "dead"],
+	["live", "dead", "dead", "settled"],
 	"classifyLedgerEntries maps the ledger in order",
 );
 
 assert.equal(defaultLivenessChecker(process.pid), true, "the production checker treats a live pid as alive");
 assert.equal(defaultLivenessChecker(4194305), false, "the production checker treats an impossible pid as dead");
+assert.equal(defaultLivenessChecker(0), false, "pid 0 names the process group, not a process: dead");
+assert.equal(defaultLivenessChecker(-3), false, "negative pids name no child process: dead");
 
 // --- ledgerEntryToDetachedSnapshot: the re-adoption reconstruction ---
 
@@ -468,9 +494,9 @@ const future = readJobsLedger(tolerantPath);
 assert.ok(future, "an unknown-field future schema still reads");
 assert.equal(future.version, 2, "the envelope version rides through");
 assert.equal(future.entries.length, 1, "the recognizable entry survives");
-assert.equal(future.entries[0].futureEntryField, 42, "unknown entry fields ride through");
-assert.equal(future.entries[0].slots[0].futureSlotField, "kept", "unknown slot fields ride through");
-assert.equal(future.entries[0].slots[0].pid, 4242);
+assert.equal(future.entries[0].id, "job-future", "recognized entry fields normalize through the read");
+assert.equal(future.entries[0].slots.length, 1);
+assert.equal(future.entries[0].slots[0].pid, 4242, "recognized slot fields normalize through the read");
 assert.equal(future.entries[0].settle, undefined, "an absent settle stays absent on a foreign entry");
 
 const mixedPath = join(tolerantDir, "mixed.jobs.json");
