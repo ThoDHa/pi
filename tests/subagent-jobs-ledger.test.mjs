@@ -469,6 +469,22 @@ assert.deepEqual(
 	{ exitCode: 1 },
 	"wrong-typed optional fields are dropped and the exit code survives",
 );
+writeFileSync(
+	completionPath("identified.json"),
+	JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: NOW, pid: 4243, procStartTime: 98765 }),
+	"utf8",
+);
+assert.deepEqual(
+	readChildCompletionFile(completionPath("identified.json")),
+	{ exitCode: 0, stopReason: "end", finishedAt: NOW, pid: 4243, procStartTime: 98765 },
+	"the writing child's identity fields ride the payload when well-typed",
+);
+writeFileSync(completionPath("string-pid.json"), JSON.stringify({ exitCode: 0, pid: "4243" }), "utf8");
+assert.deepEqual(
+	readChildCompletionFile(completionPath("string-pid.json")),
+	{ exitCode: 0 },
+	"a wrong-typed identity field drops like every optional field",
+);
 
 // --- ledgerEntryToDetachedSnapshot: the re-adoption reconstruction ---
 
@@ -804,7 +820,7 @@ function absorbFixture(id, slots) {
 }
 
 const doneFilePath = join(absorbDir, "done-child.json");
-writeFileSync(doneFilePath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: NOW + 50 }), "utf8");
+writeFileSync(doneFilePath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: NOW + 50, pid: 4243 }), "utf8");
 const absorbedDone = absorbFixture("job-absorb-done", [{ slot: 0, agent: "worker", pid: 4243, resultFile: doneFilePath }]);
 absorbChildCompletions(absorbedDone, (resultFile) => {
 	try {
@@ -830,7 +846,7 @@ assert.equal(
 );
 
 const failedFilePath = join(absorbDir, "failed-child.json");
-writeFileSync(failedFilePath, JSON.stringify({ exitCode: 1, stopReason: "error", finishedAt: NOW + 60 }), "utf8");
+writeFileSync(failedFilePath, JSON.stringify({ exitCode: 1, stopReason: "error", finishedAt: NOW + 60, pid: 4243 }), "utf8");
 const absorbedFailed = absorbFixture("job-absorb-failed", [{ slot: 0, agent: "worker", pid: 4243, resultFile: failedFilePath }]);
 absorbChildCompletions(absorbedFailed, (resultFile) => {
 	try {
@@ -843,21 +859,21 @@ assert.equal(absorbedFailed.slots[0].status, "failed", "a nonzero-exit completio
 assert.equal(absorbedFailed.settle?.status, "failed", "the synthesized settle closes failed");
 
 const abortedFilePath = join(absorbDir, "aborted-child.json");
-writeFileSync(abortedFilePath, JSON.stringify({ exitCode: 0, stopReason: "aborted", finishedAt: NOW + 70 }), "utf8");
+writeFileSync(abortedFilePath, JSON.stringify({ exitCode: 0, stopReason: "aborted", finishedAt: NOW + 70, pid: 4243 }), "utf8");
 const absorbedAborted = absorbFixture("job-absorb-aborted", [{ slot: 0, agent: "worker", pid: 4243, resultFile: abortedFilePath }]);
-absorbChildCompletions(absorbedAborted, () => ({ exitCode: 0, stopReason: "aborted" }));
+absorbChildCompletions(absorbedAborted, () => ({ exitCode: 0, stopReason: "aborted", pid: 4243 }));
 assert.equal(absorbedAborted.settle?.status, "failed", "an aborted stop reason closes the synthesized settle failed");
 
 // A partially absorbed parallel job has no authoritative outcome: one slot
 // closed by its file, one still running with no file, so no settle is
 // synthesized and classification stays pid-driven.
 const partialPath = join(absorbDir, "partial-child.json");
-writeFileSync(partialPath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: NOW + 80 }), "utf8");
+writeFileSync(partialPath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: NOW + 80, pid: 4243 }), "utf8");
 const absorbedPartial = absorbFixture("job-absorb-partial", [
 	{ slot: 0, agent: "worker", pid: 4243, resultFile: partialPath },
 	{ slot: 1, agent: "scout", pid: 4243 },
 ]);
-absorbChildCompletions(absorbedPartial, () => ({ exitCode: 0, stopReason: "end", finishedAt: NOW + 80 }));
+absorbChildCompletions(absorbedPartial, () => ({ exitCode: 0, stopReason: "end", finishedAt: NOW + 80, pid: 4243 }));
 assert.equal(absorbedPartial.slots[0].status, "done", "the slot with a completion file absorbs its outcome");
 assert.equal(absorbedPartial.slots[1].status, "running", "the slot without a completion file stays running");
 assert.equal(absorbedPartial.settle, undefined, "a partially absorbed entry synthesizes no settle");
@@ -878,9 +894,106 @@ absorbChildCompletions(noResultFileEntry, () => ({ exitCode: 0 }));
 assert.equal(noResultFileEntry.settle, undefined, "a slot without a resultFile is never absorbed");
 const alreadySettled = absorbFixture("job-absorb-settled", [{ slot: 0, agent: "worker", pid: 4243, resultFile: doneFilePath }]);
 recordLedgerSettle(alreadySettled, { status: "failed", source: "parent", resultSummary: "parent saw it first", settledAt: NOW + 10 });
-absorbChildCompletions(alreadySettled, () => ({ exitCode: 0, stopReason: "end", finishedAt: NOW + 50 }));
+absorbChildCompletions(alreadySettled, () => ({ exitCode: 0, stopReason: "end", finishedAt: NOW + 50, pid: 4243 }));
 assert.equal(alreadySettled.settle?.source, "parent", "an existing settle record is never replaced by an absorb");
 assert.equal(alreadySettled.slots[0].status, "failed", "a settled entry's cascade state is untouched by an absorb");
+
+// --- the stale-identity gate: a completion file must carry its slot's recorded child ---
+
+// The completion path derives from the resettable job id, so a file a
+// prior occupant of the same (job id, slot) wrote can outlive its entry
+// and sit on the path a new dispatch records. The payload therefore
+// carries the writing child's identity (its pid, plus the kernel start
+// identity when the platform provides one), and the absorb validates it
+// against the slot's recorded spawn facts before treating the file as a
+// completion: a stale file — a different pid, a disagreeing start
+// identity, or no identity at all — is ignored (the slot stays running
+// for the pid-liveness classification), removed from disk, and the
+// entry synthesizes no settle from it.
+const staleDir = join(ledgerDir, "stale");
+mkdirSync(staleDir, { recursive: true });
+const staleRead = (resultFile) => {
+	try {
+		return JSON.parse(readFileSync(resultFile, "utf8"));
+	} catch {
+		return null;
+	}
+};
+const stalePath = join(staleDir, "stale-child.json");
+writeFileSync(stalePath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: NOW + 50, pid: 777, procStartTime: 1 }), "utf8");
+const absorbedStale = absorbFixture("job-absorb-stale", [{ slot: 0, agent: "worker", pid: 4243, resultFile: stalePath }]);
+absorbedStale.slots[0].procStartTime = 555;
+const staleRemovals = [];
+absorbChildCompletions(absorbedStale, staleRead, (resultFile) => staleRemovals.push(resultFile));
+assert.equal(absorbedStale.slots[0].status, "running", "a stale identity never closes the slot");
+assert.equal(absorbedStale.settle, undefined, "a stale identity synthesizes no settle");
+assert.deepEqual(staleRemovals, [stalePath], "a stale completion file is removed from disk");
+assert.equal(
+	classifyLedgerEntry(absorbedStale, () => false).klass,
+	"dead",
+	"the poisoned entry classifies by pid liveness, not by the stale file",
+);
+
+// A payload with no identity at all (an old-format residue) cannot
+// verify against the slot and is stale by the same gate.
+const unmarkedPath = join(staleDir, "unmarked-child.json");
+writeFileSync(unmarkedPath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: NOW + 50 }), "utf8");
+const absorbedUnmarked = absorbFixture("job-absorb-unmarked", [{ slot: 0, agent: "worker", pid: 4243, resultFile: unmarkedPath }]);
+const unmarkedRemovals = [];
+absorbChildCompletions(absorbedUnmarked, staleRead, (resultFile) => unmarkedRemovals.push(resultFile));
+assert.equal(absorbedUnmarked.slots[0].status, "running", "an unidentified completion file never closes the slot");
+assert.equal(absorbedUnmarked.settle, undefined, "an unidentified completion file synthesizes no settle");
+assert.deepEqual(unmarkedRemovals, [unmarkedPath], "an unidentified completion file is removed from disk");
+
+// A matching pid with a disagreeing start identity is still stale: the
+// pid alone is reusable, the pair is the spawn-unique identity the kill
+// paths already verify.
+const startMismatchPath = join(staleDir, "start-mismatch-child.json");
+writeFileSync(startMismatchPath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: NOW + 50, pid: 4243, procStartTime: 999 }), "utf8");
+const absorbedStartMismatch = absorbFixture("job-absorb-start-mismatch", [{ slot: 0, agent: "worker", pid: 4243, resultFile: startMismatchPath }]);
+absorbedStartMismatch.slots[0].procStartTime = 555;
+const startMismatchRemovals = [];
+absorbChildCompletions(absorbedStartMismatch, staleRead, (resultFile) => startMismatchRemovals.push(resultFile));
+assert.equal(absorbedStartMismatch.slots[0].status, "running", "a pid match with a disagreeing start identity never closes the slot");
+assert.equal(absorbedStartMismatch.settle, undefined, "a pid match with a disagreeing start identity synthesizes no settle");
+assert.deepEqual(startMismatchRemovals, [startMismatchPath], "a start-identity mismatch is removed from disk");
+
+// The matching identity absorbs exactly as before and spares the file:
+// a one-sided start identity (either side missing the field, the
+// platform-gated case) leaves the decision to the pid gate.
+const validPath = join(staleDir, "valid-child.json");
+writeFileSync(validPath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: NOW + 50, pid: 4243, procStartTime: 555 }), "utf8");
+const absorbedValid = absorbFixture("job-absorb-valid", [{ slot: 0, agent: "worker", pid: 4243, resultFile: validPath }]);
+absorbedValid.slots[0].procStartTime = 555;
+const validRemovals = [];
+absorbChildCompletions(absorbedValid, staleRead, (resultFile) => validRemovals.push(resultFile));
+assert.equal(absorbedValid.slots[0].status, "done", "a fully matching identity closes the slot as before");
+assert.equal(absorbedValid.settle?.source, "child", "a fully matching identity synthesizes the child settle");
+assert.deepEqual(validRemovals, [], "a valid completion file is consumed, not removed");
+assert.equal(existsSync(validPath), true, "a valid completion file stays on disk after the absorb");
+
+const oneSidedPayload = absorbFixture("job-absorb-onesided-payload", [{ slot: 0, agent: "worker", pid: 4243, resultFile: join(staleDir, "onesided-payload.json") }]);
+absorbChildCompletions(oneSidedPayload, () => ({ exitCode: 0, pid: 4243, procStartTime: 555 }), () => {
+	throw new Error("a one-sided start identity must not remove the file");
+});
+assert.equal(oneSidedPayload.slots[0].status, "done", "a payload-side start identity with no recorded one leaves the pid gate to decide");
+const oneSidedSlot = absorbFixture("job-absorb-onesided-slot", [{ slot: 0, agent: "worker", pid: 4243, resultFile: join(staleDir, "onesided-slot.json") }]);
+absorbChildCompletions(oneSidedSlot, () => ({ exitCode: 0, pid: 4243 }), () => {
+	throw new Error("a slot-side start identity with no payload one must not remove the file");
+});
+assert.equal(oneSidedSlot.slots[0].status, "done", "a recorded start identity with no payload one leaves the pid gate to decide");
+
+// The default remover rides the absorb itself (production passes no
+// third argument): a stale file on real disk is deleted through the
+// gate, and the deletion is tolerated when the file is already gone
+// (the reader then reads null, the slot stays running, nothing throws).
+const defaultRemoverPath = join(staleDir, "default-remover-child.json");
+writeFileSync(defaultRemoverPath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: NOW + 50, pid: 777 }), "utf8");
+const absorbedDefaultRemover = absorbFixture("job-absorb-default-remover", [{ slot: 0, agent: "worker", pid: 4243, resultFile: defaultRemoverPath }]);
+absorbChildCompletions(absorbedDefaultRemover, staleRead);
+assert.equal(existsSync(defaultRemoverPath), false, "the default remover deletes a stale completion file through the absorb");
+absorbChildCompletions(absorbedDefaultRemover, staleRead);
+assert.equal(absorbedDefaultRemover.slots[0].status, "running", "the post-cleanup absorb reads the removed file as absent and mutates nothing");
 
 // The liveness-source settle the dead-entry finalization writes survives
 // the file roundtrip: the extended source vocabulary must parse back or a

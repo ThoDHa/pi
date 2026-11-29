@@ -943,7 +943,7 @@ export async function load(url, context, next) {
 	const resultFile = path.join(fixtureDir, "restart-completion.json");
 	fs.writeFileSync(
 		resultFile,
-		JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: Date.now() }),
+		JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: Date.now(), pid: restartPid }),
 		"utf8",
 	);
 	writeFileSyncDraft(restartSession, {
@@ -1226,6 +1226,13 @@ export async function load(url, context, next) {
 			check("the writer's exit payload carries the process exit code", payload.exitCode, 0);
 			check("the writer's exit payload carries the captured stop reason", payload.stopReason, "error");
 			check("the writer's exit payload carries a finishedAt", typeof payload.finishedAt, "number");
+			check("the writer's exit payload carries the writing process's pid", payload.pid, process.pid);
+			const hostStartIdentity = procStartTimeOf(process.pid);
+			check(
+				"the writer's exit payload carries the writing process's start identity",
+				hostStartIdentity === undefined ? typeof payload.procStartTime : payload.procStartTime,
+				hostStartIdentity === undefined ? "undefined" : hostStartIdentity,
+			);
 		} finally {
 			process.removeListener("exit", writerExitListener);
 			if (savedWriterEnv === undefined) delete process.env[writerModule.COMPLETION_FILE_ENV];
@@ -1279,6 +1286,12 @@ export async function load(url, context, next) {
 	check("the completion payload carries the child's exit code", completionPayload?.exitCode, 0);
 	check("the completion payload carries the child's stop reason", completionPayload?.stopReason, "end");
 	check("the completion payload carries a finishedAt", typeof completionPayload?.finishedAt, "number");
+	check("the completion payload's pid is the child the slot recorded", completionPayload?.pid, provisionedEntry?.slots?.[0]?.pid);
+	check(
+		"the completion payload's start identity is the identity the slot recorded",
+		completionPayload?.procStartTime,
+		provisionedEntry?.slots?.[0]?.procStartTime,
+	);
 
 	// --- the ephemeral --no-session run provisions nothing ---
 
@@ -1376,7 +1389,7 @@ export async function load(url, context, next) {
 	});
 	const factoryChildFile = loadFactory();
 	factoryChildFile.handlers.session_start({ reason: "resume" }, makeCtx(sessionChildFile));
-	fs.writeFileSync(childFilePath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: Date.now() }), "utf8");
+	fs.writeFileSync(childFilePath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: Date.now(), pid: livePidChildFile }), "utf8");
 	await waitForSoft("the child-authored file waking the resumed session", () => (factoryChildFile.messages.length > 0 ? true : null));
 	check("the child-authored completion file delivers exactly one message", factoryChildFile.messages.length, 1);
 	check(
@@ -1401,6 +1414,69 @@ export async function load(url, context, next) {
 	check("a second adoption over the consumed child file re-delivers nothing", factoryChildFile.messages.length, 1);
 	await factoryChildFile.handlers.session_shutdown({ reason: "quit" });
 	if (pidAlive(livePidChildFile)) process.kill(livePidChildFile, "SIGKILL");
+
+	// --- a stale completion file from a prior occupant of the same path cannot fabricate a completion ---
+
+	// Review 17's Medium: the completion path derives from the resettable
+	// job id, so a file the previous job-1 slot 0 wrote can outlive its
+	// entry (nothing removed it) and sit on the path a new job-1 records.
+	// The payload carries the writing child's identity, and the
+	// re-adoption absorb validates it against the slot's recorded spawn
+	// facts before treating the file as a completion: the stale payload
+	// (a different pid) is ignored — no settle, no delivery, the entry
+	// re-adopts by pid liveness — and removed from disk, and the live
+	// child's own correctly-identified file (written here by the fixture,
+	// simulating the child's exit hook) still settles the job through the
+	// tick when it lands.
+	resetSharedSnapshots();
+	const sessionStale = path.join(fixtureDir, "session-stale-file.jsonl");
+	const livePidStale = spawnLiveChild();
+	const staleFilePath = `${sessionStale}.jobs.json.completion.job-1.0.json`;
+	fs.writeFileSync(
+		staleFilePath,
+		JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: Date.now() - 60_000, pid: livePidStale + 1 }),
+		"utf8",
+	);
+	writeFileSyncDraft(sessionStale, {
+		version: 1,
+		sessionFile: sessionStale,
+		entries: [
+			{
+				id: "job-1",
+				mode: "single",
+				status: "running",
+				agentNames: ["wiring-agent"],
+				taskPreview: "stale-file fixture",
+				startedAt: Date.now(),
+				sessionFile: sessionStale,
+				slots: [
+					{ slot: 0, agent: "wiring-agent", status: "running", startedAt: Date.now(), pid: livePidStale, resultFile: staleFilePath },
+				],
+				collected: false,
+			},
+		],
+	});
+	const factoryStale = loadFactory();
+	factoryStale.handlers.session_start({ reason: "resume" }, makeCtx(sessionStale));
+	await sleep(300);
+	check("a stale completion file fabricates no delivery", factoryStale.messages.length, 0);
+	check("the stale completion file is removed from disk", fs.existsSync(staleFilePath), false);
+	check("the poisoned entry carries no settle after the stale absorb", readLedger(sessionStale)?.entries?.[0]?.settle, undefined);
+	check("the poisoned entry stays in the ledger", (readLedger(sessionStale)?.entries?.length ?? 0) >= 1, true);
+	fs.writeFileSync(
+		staleFilePath,
+		JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: Date.now(), pid: livePidStale }),
+		"utf8",
+	);
+	await waitForSoft("the live child's identified file waking the resumed session", () => (factoryStale.messages.length > 0 ? true : null));
+	check("the live child's identified file delivers exactly once", factoryStale.messages.length, 1);
+	check(
+		"the healed delivery carries the child-source summary",
+		(factoryStale.messages[0]?.message?.content ?? "").includes("### [wiring-agent] completed"),
+		true,
+	);
+	await factoryStale.handlers.session_shutdown({ reason: "quit" });
+	if (pidAlive(livePidStale)) process.kill(livePidStale, "SIGKILL");
 
 	// --- structural: the watcher fast path admits the completion-file family ---
 
