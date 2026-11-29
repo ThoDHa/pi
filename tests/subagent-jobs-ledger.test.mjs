@@ -22,8 +22,15 @@
  * entries leave, the ledger stays bounded across simulated reloads),
  * the injectable liveness classifier (live slots re-adopt, dead slots
  * finalize, never-started slots produce no ghost row, settled entries
- * settle by their record), and the ledger-entry -> DetachedJobSnapshot
- * reconstruction the re-adoption path consumes.
+ * settle by their record), the ledger-entry -> DetachedJobSnapshot
+ * reconstruction the re-adoption path consumes, the spawn-pid
+ * recording onto started slot nodes (recordLedgerPid), and the
+ * cross-instance convergence surface (mergeJobsLedgerState): the
+ * field-wise union a same-identity writer runs against the on-disk
+ * state before its atomic write, so a stale writer clobbers neither a
+ * sibling's entries, settle records, nor collected flags, and a
+ * sidecar naming a foreign session identity is replaced rather than
+ * merged.
  */
 
 import assert from "node:assert/strict";
@@ -40,8 +47,10 @@ import {
 	JOBS_LEDGER_FILE_SUFFIX,
 	JOBS_LEDGER_VERSION,
 	ledgerEntryToDetachedSnapshot,
+	mergeJobsLedgerState,
 	pruneCollectedEntries,
 	readJobsLedger,
+	recordLedgerPid,
 	recordLedgerSettle,
 	recordLedgerSlotStart,
 	writeJobsLedger,
@@ -564,8 +573,145 @@ assert.deepEqual(
 	"entries with malformed recognized fields drop while valid siblings survive",
 );
 
+// --- recordLedgerPid: the spawn fact lands on the started slot node ---
+
+const pidLedger = createJobsLedger(SESSION_FILE);
+const pidEntry = appendLedgerEntry(pidLedger, {
+	id: "job-pid",
+	mode: "single",
+	agentNames: ["w"],
+	taskPreview: "t",
+	sessionFile: SESSION_FILE,
+});
+assert.throws(
+	() => recordLedgerPid(pidEntry, 0, 4242),
+	/a started slot/,
+	"a pid for a slot that never started is a wiring defect and throws",
+);
+recordLedgerSlotStart(pidEntry, { slot: 0, agent: "w", at: NOW });
+recordLedgerPid(pidEntry, 0, 4242);
+assert.equal(pidEntry.slots[0].pid, 4242, "the child pid lands on the ledger slot node at spawn");
+recordLedgerPid(pidEntry, 0, 4243);
+assert.equal(pidEntry.slots[0].pid, 4243, "re-recording a pid overwrites in place, not duplicates");
+
+// --- mergeJobsLedgerState: the cross-instance convergence surface ---
+
+// Sibling-only entries survive both directions.
+const diskSide = createJobsLedger(SESSION_FILE);
+const diskSibling = appendLedgerEntry(diskSide, {
+	id: "job-sibling",
+	mode: "parallel",
+	agentNames: ["s1", "s2"],
+	taskPreview: "sibling task",
+	sessionFile: SESSION_FILE,
+});
+recordLedgerSlotStart(diskSibling, { slot: 0, agent: "s1", pid: 111, at: NOW });
+recordLedgerSettle(diskSibling, {
+	status: "done",
+	source: "parent",
+	resultSummary: "sibling result",
+	settledAt: NOW + 10,
+});
+diskSibling.collected = true;
+const memorySide = createJobsLedger(SESSION_FILE);
+const memoryOwn = appendLedgerEntry(memorySide, {
+	id: "job-own",
+	mode: "single",
+	agentNames: ["o"],
+	taskPreview: "own task",
+	sessionFile: SESSION_FILE,
+	startedAt: NOW + 20,
+});
+recordLedgerSlotStart(memoryOwn, { slot: 0, agent: "o", pid: 222, at: NOW + 21 });
+const merged = mergeJobsLedgerState(diskSide, memorySide);
+assert.equal(merged.version, JOBS_LEDGER_VERSION, "the merged envelope carries the writer's schema version");
+assert.equal(merged.sessionFile, SESSION_FILE, "the merged envelope carries the writer's session identity");
+assert.deepEqual(
+	merged.entries.map((entry) => entry.id),
+	["job-sibling", "job-own"],
+	"the merge keeps the disk-only sibling entry and appends the memory-only entry",
+);
+assert.equal(merged.entries[0].settle?.resultSummary, "sibling result", "the sibling's settle record rides through untouched");
+assert.equal(merged.entries[0].slots[0].pid, 111, "the sibling's slot pid rides through untouched");
+
+// The reload race: memory holds the entry stale-running while the disk
+// copy already settled (the old instance wrote the settle after the new
+// instance re-adopted); the merge must not regress the settle.
+const staleMemory = createJobsLedger(SESSION_FILE);
+const staleEntry = appendLedgerEntry(staleMemory, {
+	id: "job-sibling",
+	mode: "parallel",
+	agentNames: ["s1", "s2"],
+	taskPreview: "sibling task",
+	sessionFile: SESSION_FILE,
+	startedAt: NOW,
+});
+recordLedgerSlotStart(staleEntry, { slot: 0, agent: "s1", at: NOW });
+const converged = mergeJobsLedgerState(diskSide, staleMemory);
+const convergedSibling = converged.entries.find((entry) => entry.id === "job-sibling");
+assert.ok(convergedSibling);
+assert.equal(convergedSibling.settle?.resultSummary, "sibling result", "a stale-running memory copy never regresses the disk settle record");
+assert.equal(convergedSibling.status, "done", "the terminal disk status wins over the stale running status");
+assert.equal(convergedSibling.slots[0].pid, 111, "the disk slot's pid survives a memory copy that lacks it");
+assert.equal(convergedSibling.collected, true, "collected merges as a union, not a clobber");
+
+// Memory terminal beats disk running (the fresher writer wins when it
+// observed the settle the disk has not seen).
+const freshMemory = createJobsLedger(SESSION_FILE);
+const freshEntry = appendLedgerEntry(freshMemory, {
+	id: "job-own",
+	mode: "single",
+	agentNames: ["o"],
+	taskPreview: "own task",
+	sessionFile: SESSION_FILE,
+});
+recordLedgerSlotStart(freshEntry, { slot: 0, agent: "o", pid: 222, at: NOW });
+recordLedgerSettle(freshEntry, {
+	status: "failed",
+	source: "parent",
+	resultSummary: "fresh failure",
+	settledAt: NOW + 30,
+	error: "boom",
+});
+const diskStale = createJobsLedger(SESSION_FILE);
+const diskStaleEntry = appendLedgerEntry(diskStale, {
+	id: "job-own",
+	mode: "single",
+	agentNames: ["o"],
+	taskPreview: "own task",
+	sessionFile: SESSION_FILE,
+});
+recordLedgerSlotStart(diskStaleEntry, { slot: 0, agent: "o", pid: 222, at: NOW });
+const advanced = mergeJobsLedgerState(diskStale, freshMemory);
+const advancedOwn = advanced.entries.find((entry) => entry.id === "job-own");
+assert.ok(advancedOwn);
+assert.equal(advancedOwn.settle?.resultSummary, "fresh failure", "a fresh memory settle beats a stale running disk copy");
+assert.equal(advancedOwn.settle?.error, "boom", "the settle error field rides through the merge");
+
+// A foreign envelope is residue, not a sibling: the writer replaces it.
+const foreign = createJobsLedger("/elsewhere/session.jsonl");
+appendLedgerEntry(foreign, { id: "job-foreign", mode: "single", agentNames: ["f"], taskPreview: "f", sessionFile: "/elsewhere/session.jsonl" });
+const replaced = mergeJobsLedgerState(foreign, memorySide);
+assert.deepEqual(
+	replaced.entries.map((entry) => entry.id),
+	["job-own"],
+	"a sidecar naming a different session identity is replaced, not merged",
+);
+
+// Merge + write + read roundtrip: convergence survives the file boundary.
+const convergePath = `${SESSION_FILE}.converge.json`;
+writeJobsLedger(convergePath, diskSide);
+writeJobsLedger(convergePath, mergeJobsLedgerState(readJobsLedger(convergePath) ?? diskSide, staleMemory));
+const convergedFromDisk = readJobsLedger(convergePath);
+assert.ok(convergedFromDisk);
+const roundTrippedSibling = convergedFromDisk.entries.find((entry) => entry.id === "job-sibling");
+assert.ok(roundTrippedSibling);
+assert.ok(roundTrippedSibling.settle, "the sibling's settle record survives a stale writer's merge-write against the file");
+assert.equal(roundTrippedSibling.slots[0].pid, 111, "the sibling's pid survives the merge-write roundtrip");
+
 rmSync(ledgerDir, { recursive: true, force: true });
 rmSync(tolerantDir, { recursive: true, force: true });
+rmSync(convergePath, { force: true });
 rmSync(SESSION_FILE, { force: true });
 rmSync(SESSION_FILE.slice(0, SESSION_FILE.lastIndexOf("/")), { recursive: true, force: true });
 
