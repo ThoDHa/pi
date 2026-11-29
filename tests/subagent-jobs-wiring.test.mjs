@@ -44,6 +44,17 @@
  *   dead entries notify like any other completion (outcome-unknown,
  *   exactly once), and a quit after adoption kills the real child through
  *   the adopted controller's pid binding
+ * - child completion-file provisioning (the uniform reload-and-restart
+ *   settle convention's child side): a detached dispatch provisions each
+ *   slot with an env-named completion file recorded in the ledger slot
+ *   node and loads the real completion-writer extension into the child
+ *   via -e, the provisioned child writes its settle payload at exit
+ *   through that extension, the fence-ask composition rides unchanged,
+ *   the ephemeral --no-session run provisions nothing, the watcher tick
+ *   consumes a child-authored completion file exactly like a sibling
+ *   settle, and a completion file a still-owned child writes early never
+ *   steals the settle from the old instance's closures (the sibling
+ *   registry guard), whose parent settle keeps the full summary
  */
 
 import { spawn } from "node:child_process";
@@ -54,21 +65,51 @@ import * as path from "node:path";
 const childArgv = process.argv.slice(2);
 const isStubChild = childArgv[0] === "--mode" && childArgv[1] === "json";
 
-if (isStubChild) {
-	const task = childArgv[childArgv.length - 1] ?? "";
+/** The completion-file env name the spawn site provisions provisioned children with. */
+const COMPLETION_FILE_ENV = "PI_SUBAGENT_COMPLETION_FILE";
+
+/** The forwarding-root env key the fence-ask provisioning composes; its presence proves the composition rides unchanged. */
+const ASK_ROOT_ENV = "PISCOPE_ASK_FORWARDING_ROOT";
+
+// Child mode: the spawn site re-invokes this file with the dispatch
+// arguments, so the branch sees exactly what a provisioned child sees.
+// A child provisioned with a completion file loads the real
+// completion-writer extension the -e entrypoint names, drives its
+// message_end capture the way the child runtime would, and lets the
+// exit hook write the settle payload at the env-named path, so the
+// provisioning pins exercise the real writer module end to end inside
+// the stub child. The evidence line appended to the stub output lets
+// the parent-side pins verify what reached the child's argv and env.
+async function runStubChild(argv) {
+	const task = argv[argv.length - 1] ?? "";
 	const text = task.startsWith("Task: ") ? task.slice(6) : task;
 	const delayedExit = /wiring-delay-(\d+)/.exec(text);
-	const emitStubEvent = () => {
-		const event = {
-			type: "message_end",
-			message: {
-				role: "assistant",
-				content: [{ type: "text", text: `wiring-stub output for ${text}` }],
-				stopReason: "end",
-				usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 }, totalTokens: 2 },
-			},
+	const completionEnv = process.env[COMPLETION_FILE_ENV];
+	const eIndex = argv.indexOf("-e");
+	const writerArg = eIndex >= 0 ? argv[eIndex + 1] : undefined;
+	const askRoot = process.env[ASK_ROOT_ENV] !== undefined ? "present" : "absent";
+	let evidence = `completion none ask-root ${askRoot}`;
+	let assistantMessage = {
+		role: "assistant",
+		content: [{ type: "text", text: `wiring-stub output for ${text} [${evidence}]` }],
+		stopReason: "end",
+		usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 }, totalTokens: 2 },
+	};
+	if (completionEnv !== undefined) {
+		const writer = await import(writerArg);
+		const handlers = {};
+		writer.default({ on: (name, handler) => { handlers[name] = handler; } });
+		evidence = `writer ${writerArg} env ${completionEnv} ask-root ${askRoot}`;
+		assistantMessage = {
+			role: "assistant",
+			content: [{ type: "text", text: `wiring-stub output for ${text} [${evidence}]` }],
+			stopReason: "end",
+			usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: { total: 0 }, totalTokens: 2 },
 		};
-		process.stdout.write(`${JSON.stringify(event)}\n`);
+		handlers.message_end({ message: assistantMessage });
+	}
+	const emitStubEvent = () => {
+		process.stdout.write(`${JSON.stringify({ type: "message_end", message: assistantMessage })}\n`);
 	};
 	if (text.includes("wiring-hang")) {
 		setInterval(() => {}, 60_000);
@@ -77,6 +118,10 @@ if (isStubChild) {
 	} else {
 		emitStubEvent();
 	}
+}
+
+if (isStubChild) {
+	await runStubChild(childArgv);
 } else {
 	await runWiringSuite();
 }
@@ -1089,6 +1134,237 @@ export async function load(url, context, next) {
 	check(
 		"the adopted job's abort controller binds the recorded child pids",
 		indexSource.includes("const childPids = entry.slots") && indexSource.includes('process.kill(pid, "SIGTERM")'),
+		true,
+	);
+
+	// --- the completion-writer extension's own contract, in process ---
+
+	// The writer is the child side of the uniform settle convention: it
+	// names its env key, registers nothing without the env, and under the
+	// env captures the last assistant stop reason from message_end and
+	// writes the settle payload from the process-exit hook. The exit
+	// listener added here is removed again, so the suite's own exit state
+	// stays as the sections left it.
+	let writerModule = null;
+	let writerImportError = null;
+	try {
+		writerModule = await import("../extensions/subagent/completion-writer.ts");
+	} catch (error) {
+		writerImportError = error;
+	}
+	check("the completion-writer module loads in the suite process", writerImportError, null);
+	if (writerModule) {
+		check(
+			"the writer names its env contract as an export",
+			typeof writerModule.COMPLETION_FILE_ENV,
+			"string",
+			);
+		const savedWriterEnv = process.env[writerModule.COMPLETION_FILE_ENV];
+		delete process.env[writerModule.COMPLETION_FILE_ENV];
+		const silentWriter = makeStubPi();
+		writerModule.default(silentWriter.stubPi);
+		check("the writer registers nothing without its env", Object.keys(silentWriter.handlers).length, 0);
+		const writerCompletionPath = path.join(fixtureDir, "in-process-completion.json");
+		process.env[writerModule.COMPLETION_FILE_ENV] = writerCompletionPath;
+		const exitListenersBefore = process.listeners("exit").length;
+		const wiredWriter = makeStubPi();
+		writerModule.default(wiredWriter.stubPi);
+		check(
+			"the writer registers message_end under its env",
+			JSON.stringify(Object.keys(wiredWriter.handlers)),
+			JSON.stringify(["message_end"]),
+		);
+		check("the writer adds exactly one exit listener", process.listeners("exit").length - exitListenersBefore, 1);
+		wiredWriter.handlers.message_end({ message: { role: "assistant", stopReason: "error" } });
+		const writerExitListener = process.listeners("exit")[process.listeners("exit").length - 1];
+		try {
+			writerExitListener();
+			const payload = JSON.parse(fs.readFileSync(writerCompletionPath, "utf8"));
+			check("the writer's exit payload carries the process exit code", payload.exitCode, 0);
+			check("the writer's exit payload carries the captured stop reason", payload.stopReason, "error");
+			check("the writer's exit payload carries a finishedAt", typeof payload.finishedAt, "number");
+		} finally {
+			process.removeListener("exit", writerExitListener);
+			if (savedWriterEnv === undefined) delete process.env[writerModule.COMPLETION_FILE_ENV];
+			else process.env[writerModule.COMPLETION_FILE_ENV] = savedWriterEnv;
+		}
+	}
+
+	// --- a detached dispatch provisions its slot with a completion file and the child writes it at exit ---
+
+	// The end-to-end provisioning pin: the slot's ledger node records the
+	// env-named completion-file path (the convention's sibling shape
+	// beside the ledger), the child's -e entrypoint loads the real writer
+	// module (the evidence line proves the path reached the argv), the env
+	// value equals the recorded path, the fence-ask composition rides
+	// unchanged, and the file the child wrote at exit carries the settle
+	// payload the reader consumes.
+	resetSharedSnapshots();
+	const sessionProvisioned = path.join(fixtureDir, "session-provisioned.jsonl");
+	const factoryProvisioned = loadFactory();
+	await dispatchDetached(factoryProvisioned.tools, makeCtx(sessionProvisioned), "wiring completion task");
+	const provisionedEntry = await waitForSoft("the provisioned slot's recorded completion-file path", () => {
+		const entry = ledgerEntry(sessionProvisioned, "job-1");
+		return entry?.slots?.[0]?.resultFile ? entry : null;
+	});
+	check(
+		"the provisioned slot records its completion-file path in the ledger",
+		provisionedEntry?.slots?.[0]?.resultFile,
+		`${sessionProvisioned}.jobs.json.completion.job-1.0.json`,
+	);
+	await waitFor("the provisioned job's completion wake", () => (factoryProvisioned.messages.length > 0 ? true : null));
+	const provisionedSummary = factoryProvisioned.messages[0]?.message?.content ?? "";
+	check(
+		"the provisioned child received the writer entrypoint in its argv",
+		provisionedSummary.includes("completion-writer.ts"),
+		true,
+	);
+	check(
+		"the provisioned child received the env-named path recorded in the ledger",
+		provisionedSummary.includes(provisionedEntry?.slots?.[0]?.resultFile ?? "<unrecorded>"),
+		true,
+	);
+	check("the fence-ask composition rides unchanged on provisioned children", provisionedSummary.includes("ask-root present"), true);
+	const completionPayload = (() => {
+		try {
+			return JSON.parse(fs.readFileSync(provisionedEntry?.slots?.[0]?.resultFile ?? "", "utf8"));
+		} catch {
+			return null;
+		}
+	})();
+	check("the provisioned child wrote its completion file at exit", completionPayload !== null, true);
+	check("the completion payload carries the child's exit code", completionPayload?.exitCode, 0);
+	check("the completion payload carries the child's stop reason", completionPayload?.stopReason, "end");
+	check("the completion payload carries a finishedAt", typeof completionPayload?.finishedAt, "number");
+
+	// --- the ephemeral --no-session run provisions nothing ---
+
+	resetSharedSnapshots();
+	const factoryEphemeral = loadFactory();
+	await dispatchDetached(factoryEphemeral.tools, makeCtx(undefined), "wiring ephemeral completion task");
+	await waitFor("the ephemeral completion job's settle in the shared snapshots", () => {
+		const snap = getSharedDispatchState().detachedJobs.find((candidate) => candidate.id === "job-1");
+		return snap && snap.status !== "running" ? snap : null;
+	});
+	await waitFor("the ephemeral completion job's wake", () => (factoryEphemeral.messages.length > 0 ? true : null));
+	const ephemeralSummary = factoryEphemeral.messages[0]?.message?.content ?? "";
+	check("the ephemeral child receives no completion-file env", ephemeralSummary.includes("completion none"), true);
+	check("the ephemeral child keeps the fence-ask composition", ephemeralSummary.includes("ask-root present"), true);
+
+	// --- a completion file the old instance still owns cannot steal the settle ---
+
+	// The provisioning race: a natural-exit child writes its completion
+	// file before its close reaches the parent, so in a session whose
+	// watcher is armed over a re-adopted job a tick could land between the
+	// file write and the old instance's settle write and absorb the file
+	// as a child-source settle, replacing the full parent summary with the
+	// absorb shape. The tick must skip an adopted job another in-process
+	// registry still owns running (the reload straddle), let the old
+	// closures settle end to end, and apply that parent settle afterwards.
+	// The long delay makes the ordering deterministic: the tick fires
+	// inside the window in the unguarded flow and only the guard keeps the
+	// parent settle authoritative.
+	resetSharedSnapshots();
+	const sessionRace = path.join(fixtureDir, "session-provision-race.jsonl");
+	const factoryRace0 = loadFactory();
+	await dispatchDetached(factoryRace0.tools, makeCtx(sessionRace), "wiring-delay-4000 provision race task");
+	const raceEntry0 = await waitFor("the race fixture job's slot pid", () => {
+		const entry = ledgerEntry(sessionRace, "job-1");
+		return entry?.slots?.[0]?.pid ? entry : null;
+	});
+	// The provisioning the green side will persist (the slot's recorded
+	// completion-file path) is injected into the on-disk entry mid-flight,
+	// the same fixture-shape pattern the re-adoption sections use, so the
+	// guard pin is red against the unprovisioned flow too: with the path
+	// on disk the tick's absorb can see the early file at all.
+	const raceLedgerMidflight = readLedger(sessionRace);
+	if (raceLedgerMidflight?.entries?.[0]?.slots?.[0]) {
+		raceLedgerMidflight.entries[0].slots[0].resultFile = `${sessionRace}.jobs.json.completion.job-1.0.json`;
+		fs.writeFileSync(`${sessionRace}.jobs.json`, JSON.stringify(raceLedgerMidflight, null, "\t"), "utf8");
+	}
+	await factoryRace0.handlers.session_shutdown({ reason: "reload" });
+	const factoryRace = loadFactory();
+	factoryRace.handlers.session_start({ reason: "reload" }, makeCtx(sessionRace));
+	fs.writeFileSync(
+		`${sessionRace}.jobs.json.completion.job-1.0.json`,
+		JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: Date.now() }),
+		"utf8",
+	);
+	await waitFor("the race fixture's delivery", () => (factoryRace.messages.length > 0 ? true : null), 20000);
+	const raceSummary = factoryRace.messages[0]?.message?.content ?? "";
+	check(
+		"an early child completion file does not replace the old instance's parent settle",
+		raceSummary.includes("wiring-stub output for wiring-delay-4000 provision race task"),
+		true,
+	);
+	check("the guarded delivery stays exactly one message", factoryRace.messages.length, 1);
+	await factoryRace.handlers.session_shutdown({ reason: "quit" });
+
+	// --- the watcher consumes a child-authored completion file like any sibling settle ---
+
+	// A resumed session re-adopts a running job whose slot names a
+	// completion file that does not exist yet; the file the child writes
+	// mid-flight (the exact payload shape the real writer produces) is
+	// absorbed by the tick, settles the job with the child-source record,
+	// and delivers exactly once through the same wake a sibling settle
+	// uses.
+	resetSharedSnapshots();
+	const sessionChildFile = path.join(fixtureDir, "session-child-file.jsonl");
+	const livePidChildFile = spawnLiveChild();
+	const childFilePath = `${sessionChildFile}.jobs.json.completion.job-1.0.json`;
+	writeFileSyncDraft(sessionChildFile, {
+		version: 1,
+		sessionFile: sessionChildFile,
+		entries: [
+			{
+				id: "job-1",
+				mode: "single",
+				status: "running",
+				agentNames: ["wiring-agent"],
+				taskPreview: "child-file fixture",
+				startedAt: Date.now(),
+				sessionFile: sessionChildFile,
+				slots: [
+					{ slot: 0, agent: "wiring-agent", status: "running", startedAt: Date.now(), pid: livePidChildFile, resultFile: childFilePath },
+				],
+				collected: false,
+			},
+		],
+	});
+	const factoryChildFile = loadFactory();
+	factoryChildFile.handlers.session_start({ reason: "resume" }, makeCtx(sessionChildFile));
+	fs.writeFileSync(childFilePath, JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: Date.now() }), "utf8");
+	await waitForSoft("the child-authored file waking the resumed session", () => (factoryChildFile.messages.length > 0 ? true : null));
+	check("the child-authored completion file delivers exactly one message", factoryChildFile.messages.length, 1);
+	check(
+		"the child-authored delivery carries the child-source summary shape",
+		(factoryChildFile.messages[0]?.message?.content ?? "").includes("### [wiring-agent] completed"),
+		true,
+	);
+	check(
+		"the child-authored delivery rides the job-result custom type",
+		factoryChildFile.messages[0]?.message?.customType,
+		"subagent-job-result",
+	);
+	check(
+		"the child-authored delivery triggers a turn",
+		factoryChildFile.messages[0]?.options?.triggerTurn,
+		true,
+	);
+	await waitForSoft("the child-authored entry pruning from the ledger", () => (readLedger(sessionChildFile)?.entries?.length === 0 ? true : null));
+	check("the child-authored entry prunes from the ledger", readLedger(sessionChildFile)?.entries?.length, 0);
+	factoryChildFile.handlers.session_start({ reason: "resume" }, makeCtx(sessionChildFile));
+	await sleep(200);
+	check("a second adoption over the consumed child file re-delivers nothing", factoryChildFile.messages.length, 1);
+	await factoryChildFile.handlers.session_shutdown({ reason: "quit" });
+	if (pidAlive(livePidChildFile)) process.kill(livePidChildFile, "SIGKILL");
+
+	// --- structural: the watcher fast path admits the completion-file family ---
+
+	const provisioningIndexSource = fs.readFileSync(new URL("../extensions/subagent/index.ts", import.meta.url), "utf8");
+	check(
+		"the watcher's directory filter admits the ledger's completion-file family",
+		provisioningIndexSource.includes("isJobsLedgerFamilyFilename"),
 		true,
 	);
 

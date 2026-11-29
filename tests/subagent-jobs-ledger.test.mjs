@@ -42,9 +42,11 @@ import {
 	appendLedgerEntry,
 	classifyLedgerEntries,
 	classifyLedgerEntry,
+	completionFilePathFor,
 	createJobsLedger,
 	defaultLivenessChecker,
 	deriveJobsLedgerPath,
+	isJobsLedgerFamilyFilename,
 	JOBS_LEDGER_FILE_SUFFIX,
 	JOBS_LEDGER_VERSION,
 	ledgerEntryToDetachedSnapshot,
@@ -909,6 +911,56 @@ assert.equal(livenessRoundTrip.entries.length, 1, "the liveness-settled entry su
 assert.equal(livenessRoundTrip.entries[0].settle?.source, "liveness", "the liveness source parses back");
 assert.equal(livenessRoundTrip.entries[0].settle?.status, "failed", "the liveness settle closes failed");
 assert.deepEqual(pruneCollectedEntries(livenessRoundTrip).map((entry) => entry.id), ["job-liveness"], "the finalized dead entry prunes");
+
+// --- completionFilePathFor + isJobsLedgerFamilyFilename: the child completion-file convention ---
+
+// The uniform reload-and-restart settle convention names each slot's
+// completion file as a sibling of the ledger with a per-job, per-slot
+// suffix, so the ledger slot node records exactly the path the child's
+// env names, and the watcher's directory filter can admit the whole
+// family by prefix while still rejecting foreign files and the ledger
+// write's own temp residue.
+assert.equal(
+	completionFilePathFor("/sessions/abc.jsonl.jobs.json", "job-1", 0),
+	"/sessions/abc.jsonl.jobs.json.completion.job-1.0.json",
+	"the completion file is a per-slot sibling of the ledger",
+);
+assert.equal(
+	completionFilePathFor("/sessions/abc.jsonl.jobs.json", "job-2", 3),
+	"/sessions/abc.jsonl.jobs.json.completion.job-2.3.json",
+	"distinct slots derive distinct completion paths",
+);
+const familyLedgerPath = "/sessions/abc.jsonl.jobs.json";
+assert.equal(
+	isJobsLedgerFamilyFilename(familyLedgerPath, "abc.jsonl.jobs.json"),
+	true,
+	"the ledger's own basename is family",
+);
+assert.equal(
+	isJobsLedgerFamilyFilename(familyLedgerPath, "abc.jsonl.jobs.json.completion.job-1.0.json"),
+	true,
+	"a derived completion basename is family",
+);
+assert.equal(
+	isJobsLedgerFamilyFilename(familyLedgerPath, "abc.jsonl.jobs.json.1234.tmp"),
+	false,
+	"the ledger write's temp residue is not family",
+);
+assert.equal(
+	isJobsLedgerFamilyFilename(familyLedgerPath, "abc.jsonl.jobs.json.completion-other.json"),
+	false,
+	"a near-miss basename is not family",
+);
+assert.equal(
+	isJobsLedgerFamilyFilename(familyLedgerPath, "other-session.jsonl.jobs.json"),
+	false,
+	"another ledger's basename is not family",
+);
+assert.equal(
+	isJobsLedgerFamilyFilename(familyLedgerPath, "unrelated.json"),
+	false,
+	"a foreign file is not family",
+);
 
 rmSync(absorbDir, { recursive: true, force: true });
 rmSync(livenessPath, { force: true });
