@@ -19,14 +19,20 @@
  *
  * The payload mirrors readChildCompletionFile's input: exitCode is the
  * process's own exit code (the live path's close code), stopReason and
- * finishedAt are optional context the reader takes when well-typed.
+ * finishedAt are optional context the reader takes when well-typed, and
+ * pid plus procStartTime stamp the writing child's identity, which the
+ * absorb gate validates against the slot's recorded spawn facts so a
+ * stale file a prior occupant of the same derived path left behind
+ * cannot speak for the running child.
  *
  * Loaded by the child pi via -e (jiti, like every extension) and by the
  * plain-node suites directly, so the module stays dependency-free apart
- * from node builtins and a type-only pi import.
+ * from node builtins, one sibling ledger import (the shared start
+ * identity reader), and a type-only pi import.
  */
 
 import { writeFileSync } from "node:fs";
+import { readProcessStartTime } from "./jobs-ledger.ts";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 /** The env key the spawn site provisions provisioned children with; also the writer's own registration gate. */
@@ -40,6 +46,14 @@ export interface ChildCompletionPayload {
 	stopReason?: string;
 	/** Epoch ms at the write. */
 	finishedAt: number;
+	/** The writing child's own pid; the absorb gate's identity comparison side. */
+	pid: number;
+	/**
+	 * The writing child's kernel start identity, present only on
+	 * platforms with the proc filesystem; paired with the pid it is the
+	 * spawn-unique identity the gate validates.
+	 */
+	procStartTime?: number;
 }
 
 /**
@@ -60,10 +74,13 @@ export default function (pi: ExtensionAPI): void {
 		if (message.role === "assistant" && typeof message.stopReason === "string") stopReason = message.stopReason;
 	});
 	process.on("exit", () => {
+		const procStartTime = readProcessStartTime(process.pid);
 		writeChildCompletionFile(filePath, {
 			exitCode: typeof process.exitCode === "number" ? process.exitCode : 0,
 			...(stopReason !== undefined ? { stopReason } : {}),
 			finishedAt: Date.now(),
+			pid: process.pid,
+			...(typeof procStartTime === "number" ? { procStartTime } : {}),
 		});
 	});
 }

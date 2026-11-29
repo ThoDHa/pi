@@ -206,10 +206,35 @@ export interface JobsLedgerChildCompletion {
 	exitCode: number;
 	stopReason?: string;
 	finishedAt?: number;
+	/** The writing child's pid; the absorb gate compares it against the slot's recorded pid. */
+	pid?: number;
+	/**
+	 * The writing child's kernel start identity (proc stat's starttime tick
+	 * count), present only on platforms with the proc filesystem; paired
+	 * with the pid it is the spawn-unique identity a recycled pid cannot
+	 * fake.
+	 */
+	procStartTime?: number;
 }
 
 /** Stop reasons that close a child completion as failed, mirroring the dispatch's failed convention (nonzero exit, error, aborted, timeout). */
 const CHILD_COMPLETION_FAILED_STOP_REASONS = new Set<string>(["error", "aborted", "timeout"]);
+
+/**
+ * Whether a completion payload names the child its slot recorded: the
+ * pid must match the slot's recorded pid, and when both sides carry a
+ * kernel start identity the two must agree (a one-sided identity leaves
+ * the decision to the pid gate, the platform-gated case). A payload
+ * with no pid cannot verify at all and reads as stale, which is also
+ * what makes an old-format file left by a pre-identity writer inert.
+ */
+function childCompletionMatchesSlot(completion: JobsLedgerChildCompletion, slot: JobsLedgerSlot): boolean {
+	if (completion.pid === undefined || completion.pid !== slot.pid) return false;
+	if (completion.procStartTime !== undefined && slot.procStartTime !== undefined) {
+		return completion.procStartTime === slot.procStartTime;
+	}
+	return true;
+}
 
 /**
  * Consume a restart-completed child's completion file into the entry
@@ -220,14 +245,19 @@ const CHILD_COMPLETION_FAILED_STOP_REASONS = new Set<string>(["error", "aborted"
  * (source "child") — the exact shape a settle-bearing entry already
  * carries, so the re-adopting reader routes the job to delivery instead
  * of misrouting a finished child to the dead class. A slot whose file
- * is absent, unreadable, or malformed stays running; an entry with any
- * running slot, no slots, or an existing settle record is left
- * untouched (a parent settle always wins, and a partial absorption has
- * no authoritative outcome to record).
+ * is absent, unreadable, or malformed stays running; a payload that
+ * fails the identity gate (a different pid, a disagreeing kernel start
+ * identity when both sides carry one, or no pid at all) is stale
+ * residue of a prior occupant of the derived path: it is ignored and
+ * removed, the slot stays running, and classification stays pid-driven.
+ * An entry with any running slot, no slots, or an existing settle
+ * record is left untouched (a parent settle always wins, and a partial
+ * absorption has no authoritative outcome to record).
  */
 export function absorbChildCompletions(
 	entry: JobsLedgerEntry,
 	readCompletion: (resultFile: string) => JobsLedgerChildCompletion | null,
+	removeCompletion: (resultFile: string) => void = removeChildCompletionFile,
 ): void {
 	if (entry.settle) return;
 	let failed = false;
@@ -236,6 +266,10 @@ export function absorbChildCompletions(
 		if (slot.status !== "running" || slot.resultFile === undefined) continue;
 		const completion = readCompletion(slot.resultFile);
 		if (!completion) continue;
+		if (!childCompletionMatchesSlot(completion, slot)) {
+			removeCompletion(slot.resultFile);
+			continue;
+		}
 		slot.exitCode = completion.exitCode;
 		if (completion.stopReason !== undefined) slot.stopReason = completion.stopReason;
 		if (completion.finishedAt !== undefined) slot.finishedAt = completion.finishedAt;
@@ -570,7 +604,8 @@ function isErrnoException(error: unknown): error is NodeJS.ErrnoException {
  * mirrors the ledger read: a bad completion file must never crash a
  * session start; the slot simply stays running and the entry classifies
  * by pid liveness. Optional fields are taken only when correctly typed;
- * a wrong-typed stopReason or finishedAt drops, the exit code decides.
+ * a wrong-typed stopReason, finishedAt, pid, or procStartTime drops,
+ * the exit code decides.
  */
 export function readChildCompletionFile(resultFile: string): JobsLedgerChildCompletion | null {
 	let raw: string;
@@ -592,7 +627,24 @@ export function readChildCompletionFile(resultFile: string): JobsLedgerChildComp
 	const completion: JobsLedgerChildCompletion = { exitCode };
 	if (typeof record.stopReason === "string") completion.stopReason = record.stopReason;
 	if (typeof record.finishedAt === "number") completion.finishedAt = record.finishedAt;
+	if (typeof record.pid === "number") completion.pid = record.pid;
+	if (typeof record.procStartTime === "number") completion.procStartTime = record.procStartTime;
 	return completion;
+}
+
+/**
+ * Remove a completion file from disk, tolerantly: a missing file (a
+ * sibling instance's gate already cleaned it) and an unreadable path
+ * must never crash a session start, and the identity gate still holds
+ * when the removal fails, because the stale payload is ignored either
+ * way.
+ */
+export function removeChildCompletionFile(resultFile: string): void {
+	try {
+		rmSync(resultFile, { force: true });
+	} catch {
+		// The file stays; the identity gate ignores it regardless.
+	}
 }
 
 /**
