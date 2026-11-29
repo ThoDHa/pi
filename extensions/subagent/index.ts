@@ -847,10 +847,10 @@ function readoptDetachedJob(entry: JobsLedgerEntry): DetachedJob {
 		// exit backstop's own best-effort convention; ESRCH from a child
 		// already gone is the expected no-op. The recorded start identity
 		// decides before every signal: a mismatch means the pid was
-			// recycled and names an unrelated process, which the abort must
+		// recycled and names an unrelated process, which the abort must
 		// not signal; a gone pid (unreadable) falls through to the caught
-			// ESRCH no-op; an unrecorded identity (entries older than the
-			// field, platforms without the proc filesystem) keeps today's
+		// ESRCH no-op; an unrecorded identity (entries older than the
+		// field, platforms without the proc filesystem) keeps today's
 		// kill-by-pid degrade rather than silently widening it.
 		abort.signal.addEventListener(
 			"abort",
@@ -1579,11 +1579,11 @@ export default function (pi: ExtensionAPI) {
 		}
 		if (settled) persistJobsLedger(context);
 		// Stand down when the last adopted job settles: the tick's only
-			// remaining duty is the adopted registry, live dispatches never
+		// remaining duty is the adopted registry, live dispatches never
 		// needed the watcher, and the next re-adoption re-arms at
-			// session_start. Every tick without a running adopted job lands
-			// here, so the disarm fires on the same tick that settled the
-			// last one.
+		// session_start. Every tick without a running adopted job lands
+		// here, so the disarm fires on the same tick that settled the
+		// last one.
 		if (!Array.from(jobs.values()).some((candidate) => candidate.adopted && candidate.status === "running")) {
 			disarmJobsWatcher();
 		}
