@@ -50,10 +50,12 @@ import {
 	ledgerEntryToDetachedSnapshot,
 	mergeJobsLedgerState,
 	pruneCollectedEntries,
+	readChildCompletionFile,
 	readJobsLedger,
 	recordLedgerPid,
 	recordLedgerSettle,
 	recordLedgerSlotStart,
+	settleBoundExceeded,
 	writeJobsLedger,
 } from "../extensions/subagent/jobs-ledger.ts";
 
@@ -400,6 +402,70 @@ assert.equal(defaultLivenessChecker(process.pid), true, "the production checker 
 assert.equal(defaultLivenessChecker(4194305), false, "the production checker treats an impossible pid as dead");
 assert.equal(defaultLivenessChecker(0), false, "pid 0 names the process group, not a process: dead");
 assert.equal(defaultLivenessChecker(-3), false, "negative pids name no child process: dead");
+
+// --- settleBoundExceeded: the watcher's never-settle bound predicate ---
+
+// The pid-reuse mitigation's second half: a re-adopted job that never
+// settles must fall to dead-entry finalization even when a recycled pid
+// still probes alive. The bound is the dispatch hard timeout the live flow
+// already enforces, so the predicate is pure and the bound choice stays
+// at the watcher call site.
+const boundJob = appendLedgerEntry(createJobsLedger(SESSION_FILE), {
+	id: "job-bound",
+	mode: "single",
+	agentNames: ["x"],
+	taskPreview: "t",
+	sessionFile: SESSION_FILE,
+	startedAt: NOW,
+});
+assert.equal(settleBoundExceeded(boundJob, NOW + 500, 60_000), false, "an unsettled entry within the bound is not exceeded");
+assert.equal(settleBoundExceeded(boundJob, NOW + 60_001, 60_000), true, "an unsettled entry past the bound is exceeded");
+assert.equal(settleBoundExceeded(boundJob, NOW + 60_000, 60_000), false, "the bound is inclusive: a run lasting exactly the bound is not exceeded");
+recordLedgerSettle(boundJob, { status: "done", source: "parent", resultSummary: "s", settledAt: NOW + 70_000 });
+assert.equal(settleBoundExceeded(boundJob, NOW + 80_000, 60_000), false, "a settled entry never exceeds the bound whatever its age");
+
+// --- readChildCompletionFile: the production completion-file reader ---
+
+// The crash-safety contract at session start: a completion file that does
+// not yield a usable payload reads as null (the slot stays running and the
+// entry classifies by pid liveness) instead of crashing the read.
+const completionsDir = mkdtempSync(join(tmpdir(), "jobs-ledger-completions-"));
+const completionPath = (name) => join(completionsDir, name);
+assert.deepEqual(readChildCompletionFile(completionPath("missing.json")), null, "a missing completion file reads as null");
+writeFileSync(completionPath("corrupt.json"), "{not json", "utf8");
+assert.deepEqual(readChildCompletionFile(completionPath("corrupt.json")), null, "an unparseable completion file reads as null");
+writeFileSync(completionPath("array.json"), "[]", "utf8");
+assert.deepEqual(readChildCompletionFile(completionPath("array.json")), null, "a non-object completion file reads as null");
+writeFileSync(completionPath("no-exit.json"), JSON.stringify({ stopReason: "end" }), "utf8");
+assert.deepEqual(readChildCompletionFile(completionPath("no-exit.json")), null, "a completion file without an exit code reads as null");
+writeFileSync(completionPath("string-exit.json"), JSON.stringify({ exitCode: "0" }), "utf8");
+assert.deepEqual(readChildCompletionFile(completionPath("string-exit.json")), null, "a non-number exit code reads as null");
+writeFileSync(
+	completionPath("full.json"),
+	JSON.stringify({ exitCode: 0, stopReason: "end", finishedAt: NOW }),
+	"utf8",
+);
+assert.deepEqual(
+	readChildCompletionFile(completionPath("full.json")),
+	{ exitCode: 0, stopReason: "end", finishedAt: NOW },
+	"a well-formed completion file parses all three fields",
+);
+writeFileSync(completionPath("minimal.json"), JSON.stringify({ exitCode: 7 }), "utf8");
+assert.deepEqual(
+	readChildCompletionFile(completionPath("minimal.json")),
+	{ exitCode: 7 },
+	"a minimal completion file parses to just its exit code",
+);
+writeFileSync(
+	completionPath("loose.json"),
+	JSON.stringify({ exitCode: 1, stopReason: 42, finishedAt: "now" }),
+	"utf8",
+);
+assert.deepEqual(
+	readChildCompletionFile(completionPath("loose.json")),
+	{ exitCode: 1 },
+	"wrong-typed optional fields are dropped and the exit code survives",
+);
 
 // --- ledgerEntryToDetachedSnapshot: the re-adoption reconstruction ---
 

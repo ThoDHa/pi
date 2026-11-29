@@ -35,6 +35,15 @@
  *   gracefully on absent or corrupt sidecars, never adopt
  *   foreign-identity entries, and keep the process-exit backstop over a
  *   re-adopted survivor
+ * - the re-armed completion watcher delivers the settle a sibling wrote
+ *   after a reload through the reloaded instance as exactly one wake, a
+ *   blocked jobs wait collects the settled results, a re-adopted child
+ *   that dies (or outlives the settle bound) is dead-finalized with one
+ *   outcome-unknown notification, the watcher disarms at shutdown so a
+ *   settle landing after it delivers on the next re-adoption instead,
+ *   dead entries notify like any other completion (outcome-unknown,
+ *   exactly once), and a quit after adoption kills the real child through
+ *   the adopted controller's pid binding
  */
 
 import { spawn } from "node:child_process";
@@ -48,9 +57,8 @@ const isStubChild = childArgv[0] === "--mode" && childArgv[1] === "json";
 if (isStubChild) {
 	const task = childArgv[childArgv.length - 1] ?? "";
 	const text = task.startsWith("Task: ") ? task.slice(6) : task;
-	if (text.includes("wiring-hang")) {
-		setInterval(() => {}, 60_000);
-	} else {
+	const delayedExit = /wiring-delay-(\d+)/.exec(text);
+	const emitStubEvent = () => {
 		const event = {
 			type: "message_end",
 			message: {
@@ -61,6 +69,13 @@ if (isStubChild) {
 			},
 		};
 		process.stdout.write(`${JSON.stringify(event)}\n`);
+	};
+	if (text.includes("wiring-hang")) {
+		setInterval(() => {}, 60_000);
+	} else if (delayedExit) {
+		setTimeout(emitStubEvent, Number(delayedExit[1]));
+	} else {
+		emitStubEvent();
 	}
 } else {
 	await runWiringSuite();
@@ -230,6 +245,13 @@ export async function load(url, context, next) {
 		assert.fail(`timed out waiting for ${label}`);
 	}
 
+	// Non-fatal waitFor: records the timeout through check() instead of
+	// aborting the suite, so a red contract shows every remaining pin's
+	// failure rather than stopping at the first unmet wait.
+	function waitForSoft(label, probe, timeoutMs = 15000) {
+		return waitFor(label, probe, timeoutMs).catch(() => null);
+	}
+
 	function sleep(ms) {
 		return new Promise((resolve) => setTimeout(resolve, ms));
 	}
@@ -259,6 +281,16 @@ export async function load(url, context, next) {
 			});
 			child.on("exit", () => resolve(child.pid));
 		});
+	}
+
+	// A child that stays alive until killed: the deterministic live-pid
+	// source for the adoption fixtures (the TOCTOU detection and the
+	// quit-time pid binding), driven by no ledger writer at all.
+	function spawnLiveChild() {
+		const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 60000)"], {
+			stdio: ["ignore", "ignore", "ignore"],
+		});
+		return child.pid;
 	}
 
 	function resetSharedSnapshots() {
@@ -474,16 +506,37 @@ export async function load(url, context, next) {
 	);
 	check("the adopted entry's pid survives the new job's full lifecycle", postReloadLedgerR?.entries?.[0]?.slots?.[0]?.pid, pidR);
 	await factoryR.handlers.session_shutdown({ reason: "quit" });
+	await waitForSoft("the quit killing the adopted job's child through the pid binding", () => (!pidAlive(pidR) ? true : null), 5000);
+	if (pidAlive(pidR)) process.kill(pidR, "SIGKILL");
 
-	// --- resume re-adopts under the same reason-aware path ---
+	// --- resume re-adopts under the same reason-aware path, and a quit kills the real child ---
 
-	// The quit above aborted the re-adopted controller but not the real
-	// child, so the ledger still carries job-1 running and a resumed
-	// session re-adopts it. Killing the child afterwards settles the job
-	// through the original dispatching instance's closures.
+	// A hand-built live-pid fixture: a resumed session re-adopts the
+	// still-running job, and a quit after adoption kills the actual child
+	// through the adopted controller's pid binding (the abort reaches the
+	// process, not just a controller nothing observes).
 	resetSharedSnapshots();
+	const sessionResume = path.join(fixtureDir, "session-resume-fixture.jsonl");
+	const livePidResume = spawnLiveChild();
+	writeFileSyncDraft(sessionResume, {
+		version: 1,
+		sessionFile: sessionResume,
+		entries: [
+			{
+				id: "job-1",
+				mode: "single",
+				status: "running",
+				agentNames: ["wiring-agent"],
+				taskPreview: "resume fixture",
+				startedAt: Date.now(),
+				sessionFile: sessionResume,
+				slots: [{ slot: 0, agent: "wiring-agent", status: "running", startedAt: Date.now(), pid: livePidResume }],
+				collected: false,
+			},
+		],
+	});
 	const factoryRes = loadFactory();
-	factoryRes.handlers.session_start({ reason: "resume" }, makeCtx(sessionR));
+	factoryRes.handlers.session_start({ reason: "resume" }, makeCtx(sessionResume));
 	const statusRes = await factoryRes.tools.jobs.execute("wiring-call", { action: "status" });
 	check("a resumed session re-adopts the still-running job", (statusRes.content?.[0]?.text ?? "").includes("job-1 [running]"), true);
 	check(
@@ -491,12 +544,221 @@ export async function load(url, context, next) {
 		getSharedDispatchState().detachedJobs.some((candidate) => candidate.id === "job-1"),
 		true,
 	);
-	const job1Status = JSON.parse(JSON.stringify(ledgerEntry(sessionR, "job-1")));
+	const job1Status = JSON.parse(JSON.stringify(ledgerEntry(sessionResume, "job-1")));
 	check("a resume with nothing to deliver leaves the live entry untouched", job1Status.collected, false);
-	process.kill(pidR, "SIGKILL");
-	await sleep(400);
 	await factoryRes.handlers.session_shutdown({ reason: "quit" });
-	await waitFor("the resumed fixture survivor's death", () => (!pidAlive(pidR) ? true : null));
+	await waitForSoft("the quit after adoption killing the real child through the pid binding", () => (!pidAlive(livePidResume) ? true : null), 5000);
+	check("a quit after adoption kills the re-adopted job's child", pidAlive(livePidResume), false);
+	if (pidAlive(livePidResume)) process.kill(livePidResume, "SIGKILL");
+
+	// --- the watcher delivers a settle written after a reload through the reloaded instance ---
+
+	// A delayed stub child is still running when its dispatching factory
+	// reloads, so the reloaded instance re-adopts it live, arms the watcher,
+	// and the old instance's settle write (the child exits normally moments
+	// later) wakes the NEW session with exactly one completion message.
+	resetSharedSnapshots();
+	const sessionW = path.join(fixtureDir, "session-watcher.jsonl");
+	const factoryW0 = loadFactory();
+	await dispatchDetached(factoryW0.tools, makeCtx(sessionW), "wiring-delay-1500 watcher settle task");
+	const entryW0 = await waitFor("the watcher fixture job's slot pid", () => {
+		const entry = ledgerEntry(sessionW, "job-1");
+		return entry?.slots?.[0]?.pid ? entry : null;
+	});
+	check("the watcher fixture's child is alive before the reload", pidAlive(entryW0.slots[0].pid), true);
+	await factoryW0.handlers.session_shutdown({ reason: "reload" });
+	const factoryW = loadFactory();
+	factoryW.handlers.session_start({ reason: "reload" }, makeCtx(sessionW));
+	const adoptedW = await factoryW.tools.jobs.execute("wiring-call", { action: "status" });
+	check("the reloaded session re-adopts the still-running job", (adoptedW.content?.[0]?.text ?? "").includes("job-1 [running]"), true);
+	check(
+		"the watcher arms when a live entry re-adopts",
+		globalThis.__piSubagentJobsWatcher?.timer !== null && globalThis.__piSubagentJobsWatcher?.timer !== undefined,
+		true,
+	);
+	check(
+		"the watcher fast path opens on the ledger",
+		globalThis.__piSubagentJobsWatcher?.ledgerWatcher !== null && globalThis.__piSubagentJobsWatcher?.ledgerWatcher !== undefined,
+		true,
+	);
+	await waitForSoft("the post-reload settle waking the reloaded session", () => (factoryW.messages.length > 0 ? true : null));
+	check("the reloaded session wakes on the settle", factoryW.messages.length >= 1, true);
+	check("the wake carries exactly one completion message", factoryW.messages.length, 1);
+	check(
+		"the wake rides the job-result custom type",
+		factoryW.messages[0]?.message?.customType,
+		"subagent-job-result",
+	);
+	check(
+		"the wake message reports the job completed",
+		(factoryW.messages[0]?.message?.content ?? "").includes("job-1") && (factoryW.messages[0]?.message?.content ?? "").includes("completed"),
+		true,
+	);
+	check(
+		"the wake message carries the persisted result summary",
+		(factoryW.messages[0]?.message?.content ?? "").includes("wiring-stub output for wiring-delay-1500 watcher settle task"),
+		true,
+	);
+	check(
+		"the wake triggers a turn",
+		factoryW.messages[0]?.options?.triggerTurn,
+		true,
+	);
+	await waitForSoft("the watcher publishing the final snapshot", () => {
+		const snap = getSharedDispatchState().detachedJobs.find((candidate) => candidate.id === "job-1");
+		return snap && snap.status !== "running" ? snap : null;
+	});
+	const settledSnapW = getSharedDispatchState().detachedJobs.find((candidate) => candidate.id === "job-1");
+	check("the watcher publishes the settled final snapshot", settledSnapW?.status, "done");
+	await waitForSoft("the delivered entry leaving the ledger", () => (readLedger(sessionW)?.entries?.length === 0 ? true : null));
+	check(
+		"the delivered entry prunes from the ledger",
+		readLedger(sessionW)?.entries?.length,
+		0,
+	);
+	const waitedW = await factoryW.tools.jobs.execute("wiring-call", { action: "wait", id: "job-1", timeout: 5 });
+	check(
+		"jobs wait after the wake reports collected without repeating the output",
+		(waitedW.content?.[0]?.text ?? "").includes("collected earlier; output not repeated"),
+		true,
+	);
+	check(
+		"jobs wait after the wake does not re-deliver the summary",
+		(waitedW.content?.[0]?.text ?? "").includes("wiring-stub output"),
+		false,
+	);
+	await sleep(400);
+	check("no double wake across the old guarded wake, the watcher, and settle", factoryW.messages.length, 1);
+	await factoryW.handlers.session_shutdown({ reason: "quit" });
+	check(
+		"the watcher disarms at session shutdown",
+		globalThis.__piSubagentJobsWatcher?.timer === null && globalThis.__piSubagentJobsWatcher?.ledgerWatcher === null,
+		true,
+	);
+
+	// --- a blocked jobs wait collects the re-adopted job's settle results ---
+
+	// The wait path's live half: wait starts before the settle, blocks on
+	// the re-adopted job's done promise, and collects the persisted summary
+	// when the watcher resolves it; the wake's macrotask then finds the
+	// job collected and stays silent, so exactly one consumer delivers.
+	resetSharedSnapshots();
+	const sessionWait = path.join(fixtureDir, "session-wait.jsonl");
+	const factoryWait0 = loadFactory();
+	await dispatchDetached(factoryWait0.tools, makeCtx(sessionWait), "wiring-delay-1500 watcher wait task");
+	await waitFor("the wait fixture job's slot pid", () => {
+		const entry = ledgerEntry(sessionWait, "job-1");
+		return entry?.slots?.[0]?.pid ? entry : null;
+	});
+	await factoryWait0.handlers.session_shutdown({ reason: "reload" });
+	const factoryWait = loadFactory();
+	factoryWait.handlers.session_start({ reason: "reload" }, makeCtx(sessionWait));
+	const waitedLive = await factoryWait.tools.jobs.execute("wiring-call", { action: "wait", id: "job-1", timeout: 15 });
+	check(
+		"jobs wait blocks on a re-adopted job and collects its settle results",
+		(waitedLive.content?.[0]?.text ?? "").includes("wiring-stub output for wiring-delay-1500 watcher wait task"),
+		true,
+	);
+	check(
+		"the blocked wait owns delivery so the wake does not repeat it",
+		factoryWait.messages.length,
+		0,
+	);
+	await waitForSoft("the blocked-wait collection pruning the ledger", () => (readLedger(sessionWait)?.entries?.length === 0 ? true : null));
+	check(
+		"the collected entry prunes from the ledger",
+		readLedger(sessionWait)?.entries?.length,
+		0,
+	);
+	await factoryWait.handlers.session_shutdown({ reason: "quit" });
+
+	// --- the watcher dead-finalizes a re-adopted child that dies unsettled ---
+
+	// The TOCTOU residual: a child alive at adoption that dies with no
+	// settle and no completion file (a restart, where the old instance's
+	// closures are gone). The watcher's liveness recheck detects the death
+	// and the job dead-finalizes with one outcome-unknown notification
+	// instead of wedging a cap slot forever.
+	resetSharedSnapshots();
+	const sessionT = path.join(fixtureDir, "session-toctou.jsonl");
+	const livePidT = spawnLiveChild();
+	writeFileSyncDraft(sessionT, {
+		version: 1,
+		sessionFile: sessionT,
+		entries: [
+			{
+				id: "job-9",
+				mode: "single",
+				status: "running",
+				agentNames: ["wiring-agent"],
+				taskPreview: "toctou fixture",
+				startedAt: Date.now(),
+				sessionFile: sessionT,
+				slots: [{ slot: 0, agent: "wiring-agent", status: "running", startedAt: Date.now(), pid: livePidT }],
+				collected: false,
+			},
+		],
+	});
+	const factoryT = loadFactory();
+	factoryT.handlers.session_start({ reason: "resume" }, makeCtx(sessionT));
+	const statusT0 = await factoryT.tools.jobs.execute("wiring-call", { action: "status" });
+	check("the toctou fixture adopts live", (statusT0.content?.[0]?.text ?? "").includes("job-9 [running]"), true);
+	process.kill(livePidT, "SIGKILL");
+	await waitForSoft("the watcher-detected death notifying the session", () => (factoryT.messages.length > 0 ? true : null));
+	check("the detected death notifies the session", factoryT.messages.length >= 1, true);
+	check("the detected death delivers exactly one message", factoryT.messages.length, 1);
+	check(
+		"the detected-death message names the job and points at the board",
+		(factoryT.messages[0]?.message?.content ?? "").includes("job-9") && (factoryT.messages[0]?.message?.content ?? "").includes("check the board"),
+		true,
+	);
+	const statusT = await factoryT.tools.jobs.execute("wiring-call", { action: "status" });
+	check(
+		"the dead-finalized job reports failed and collected in status",
+		(statusT.content?.[0]?.text ?? "").includes("job-9 [failed]") && (statusT.content?.[0]?.text ?? "").includes("collected"),
+		true,
+	);
+	await waitForSoft("the dead-finalized entry leaving the ledger", () => (readLedger(sessionT)?.entries?.length === 0 ? true : null));
+	check(
+		"the dead-finalized entry prunes from the ledger",
+		readLedger(sessionT)?.entries?.length,
+		0,
+	);
+	factoryT.handlers.session_start({ reason: "resume" }, makeCtx(sessionT));
+	await sleep(200);
+	check("the detected death never re-delivers on a later adoption", factoryT.messages.length, 1);
+
+	// --- a settle landing after the disarm delivers on the next re-adoption ---
+
+	// The interrupted-wake degradation: the adopting instance shuts down
+	// before the settle, the watcher stays disarmed, nothing delivers, and
+	// the settled-uncollected entry waits for the next re-adoption to
+	// deliver exactly once.
+	resetSharedSnapshots();
+	const sessionDisarm = path.join(fixtureDir, "session-disarm.jsonl");
+	const factoryDisarm0 = loadFactory();
+	await dispatchDetached(factoryDisarm0.tools, makeCtx(sessionDisarm), "wiring-delay-800 disarm settle task");
+	await waitFor("the disarm fixture job's slot pid", () => {
+		const entry = ledgerEntry(sessionDisarm, "job-1");
+		return entry?.slots?.[0]?.pid ? entry : null;
+	});
+	await factoryDisarm0.handlers.session_shutdown({ reason: "reload" });
+	check(
+		"a shutdown disarms the watcher",
+		globalThis.__piSubagentJobsWatcher?.timer === null && globalThis.__piSubagentJobsWatcher?.ledgerWatcher === null,
+		true,
+	);
+	await sleep(1500);
+	check("nothing delivers while the watcher is disarmed", factoryDisarm0.messages.length, 0);
+	const factoryDisarm = loadFactory();
+	factoryDisarm.handlers.session_start({ reason: "reload" }, makeCtx(sessionDisarm));
+	await waitForSoft("the interrupted-wake degradation delivering on the next re-adoption", () => (factoryDisarm.messages.length > 0 ? true : null));
+	check("the degradation delivers the settled entry once", factoryDisarm.messages.length, 1);
+	check(
+		"the degradation carries the persisted summary",
+		(factoryDisarm.messages[0]?.message?.content ?? "").includes("wiring-stub output for wiring-delay-800 disarm settle task"),
+		true,
+	);
 
 	// --- fresh-session reasons keep today's clear and never adopt ---
 
@@ -557,15 +819,39 @@ export async function load(url, context, next) {
 	resetSharedSnapshots();
 	const factoryDead = loadFactory();
 	factoryDead.handlers.session_start({ reason: "reload" }, makeCtx(deadSession));
-	const statusDead = await factoryDead.tools.jobs.execute("wiring-call", { action: "status" });
-	check("a dead entry is not re-adopted into jobs status", (statusDead.content?.[0]?.text ?? "").includes("job-3"), false);
+	await waitForSoft("the dead entry notifying the session", () => (factoryDead.messages.length > 0 ? true : null));
+	check("a dead entry notifies the session", factoryDead.messages.length >= 1, true);
+	check("a dead entry delivers exactly one outcome-unknown message", factoryDead.messages.length, 1);
 	check(
-		"a dead entry never enters the shared snapshots",
-		getSharedDispatchState().detachedJobs.some((candidate) => candidate.id === "job-3"),
-		false,
+		"the dead-entry message names the job and points at the board",
+		(factoryDead.messages[0]?.message?.content ?? "").includes("job-3") && (factoryDead.messages[0]?.message?.content ?? "").includes("check the board"),
+		true,
 	);
-	check("a dead entry sends no completion message", factoryDead.messages.length, 0);
-	await waitFor("the dead entry's removal from the ledger", () => (readLedger(deadSession)?.entries?.length === 0 ? true : null));
+	check(
+		"the dead-entry delivery rides the job-result custom type",
+		factoryDead.messages[0]?.message?.customType,
+		"subagent-job-result",
+	);
+	const statusDead = await factoryDead.tools.jobs.execute("wiring-call", { action: "status" });
+	check(
+		"the dead-finalized job reports failed and collected in status",
+		(statusDead.content?.[0]?.text ?? "").includes("job-3 [failed]") && (statusDead.content?.[0]?.text ?? "").includes("collected"),
+		true,
+	);
+	check(
+		"the dead entry enters the shared snapshots at its terminal state",
+		getSharedDispatchState().detachedJobs.some((candidate) => candidate.id === "job-3" && candidate.status === "failed"),
+		true,
+	);
+	await waitForSoft("the notified dead entry leaving the ledger", () => (readLedger(deadSession)?.entries?.length === 0 ? true : null));
+	check(
+		"the notified dead entry prunes from the ledger",
+		readLedger(deadSession)?.entries?.length,
+		0,
+	);
+	factoryDead.handlers.session_start({ reason: "reload" }, makeCtx(deadSession));
+	await sleep(200);
+	check("a second re-adoption over the notified dead entry re-delivers nothing", factoryDead.messages.length, 1);
 
 	// --- a restart-completed child delivers through re-adoption, not the dead path ---
 
@@ -764,23 +1050,41 @@ export async function load(url, context, next) {
 	const settledExit = await waitFor("the exit-backstop settle record", () => ledgerEntry(sessionExit, "job-1")?.settle ?? null);
 	check("the process-exit handler aborts the re-adopted session's survivor", settledExit.status, "failed");
 	await waitFor("the exit-backstop child's death", () => (!pidAlive(pidExit) ? true : null));
+	await factoryExit2.handlers.session_shutdown({ reason: "quit" });
 
-	// --- the settle path retires the registry once nothing runs (structural pin) ---
+	// --- the settle, watcher, and shutdown paths all retire the registry (structural pins) ---
 
 	// Memory-retention retirement has no behavioral surface to observe (the
-	// exit handler only aborts running jobs either way), so the wiring
-	// obligation is pinned structurally here, the same way the module-load
-	// suite pins the spawn site's composition call.
+	// exit handler only aborts running jobs either way), so the retirement
+	// wiring is pinned structurally here, the same way the module-load
+	// suite pins the spawn site's composition call: all three call sites
+	// (the dispatch settle finish path, the watcher's adopted-job finish,
+	// and the shutdown handler's pre-branch retirement) must call the
+	// helper, and the watcher tick must consult the settle-bound helper.
 	const indexSource = fs.readFileSync(new URL("../extensions/subagent/index.ts", import.meta.url), "utf8");
+	const retireCallCount = indexSource.split("retireRegistryIfQuiesced()").length - 1;
 	check(
-		"the settle finish path retires the registry from the exit-handler set",
-		indexSource.includes("retireRegistryIfQuiesced()"),
+		"the settle finish, watcher finish, and shutdown paths all retire the registry",
+		retireCallCount >= 3,
+		true,
+	);
+	check(
+		"the watcher tick consults the settle bound",
+		indexSource.includes("settleBoundExceeded("),
+		true,
+	);
+	check(
+		"the adopted job's abort controller binds the recorded child pids",
+		indexSource.includes('abort.signal.addEventListener("abort"'),
 		true,
 	);
 
-	// --- teardown: stop the forwarding server the spawn provisioning started ---
+	// --- teardown: stop the forwarding server and any watcher the sections armed ---
 
 	serve.stopForwardingServer({ removeRoot: true });
+	const jobsWatcher = globalThis.__piSubagentJobsWatcher;
+	if (jobsWatcher?.timer) clearInterval(jobsWatcher.timer);
+	jobsWatcher?.ledgerWatcher?.close();
 	delete process.env.SUBAGENT_WIRING_AGENT_DIR;
 	fs.rmSync(fixtureDir, { recursive: true, force: true });
 
