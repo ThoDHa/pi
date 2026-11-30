@@ -5,8 +5,10 @@
  *
  *   node tests/periscope-task-label.test.mjs
  *
- * Covers the fleet-reference match (EXT-N and EXT-N-M, case-insensitive,
- * first reference wins on multi-reference prompts, no match inside
+ * Covers the task-reference match (the store's PREFIX-N[-M] id shape
+ * under the corroboration guard: EXT-N and EXT-N-M resolve bare and
+ * ungated, other boards' ids resolve only corroborated by a same-id
+ * task-file citation, first qualifying reference wins, no match inside
  * longer words), the first-words fallback for unmatched prompts
  * (whitespace collapse, word-boundary fill up to the fixed width,
  * ellipsis suffix, hard slice when a single word exceeds the width),
