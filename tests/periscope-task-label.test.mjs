@@ -197,4 +197,94 @@ assert.equal(aggregateSettledGlyph([{ glyph: "done" }, { glyph: "failed" }]), "m
 assert.equal(aggregateSettledGlyph([]), "done");
 // <<< EXT-18 L2
 
+// >>> EXT-44 L1: the bare reference tier generalizes to any board id under the corroboration guard
+// The id shape is the store convention PREFIX-N[-M], an uppercase prefix of
+// two or more letters. The pi board EXT class keeps resolving bare and
+// ungated (pinned by the blocks above); any other board id resolves bare
+// only when the prompt cites a task file of the same id, so the red
+// fixtures below all carry that same-id citation.
+assertFleetLabel("Start TASKS-3 per /home/x/.pi/.tasks/current/TASKS-3-20261128-0755-update-the-tasks-skill.md and follow it", "TASKS-3");
+assert.equal(
+	findFleetTaskReference("/home/x/.pi/.tasks/current/PROJ-1-20261128-0800-plan-the-move.md is the contract"),
+	"PROJ-1",
+	"the bare resolver strips the citation path's date segment for other boards too",
+);
+assert.equal(findFleetTaskReference("Work MOVE-3 with the crew; contract /home/x/.tasks/current/MOVE-3-20261128-0810-move-the-board.md"), "MOVE-3");
+assert.equal(findFleetTaskReference("Work ORCH-4-9 per /home/x/.tasks/current/ORCH-4-9-20261128-0820-orchestrate-the-fleet.md"), "ORCH-4-9", "the child-id shape covers other boards");
+assert.equal(findFleetTaskReference("work tasks-3 per /home/x/.tasks/current/TASKS-3-20261128-0755-update-the-tasks-skill.md"), "TASKS-3", "a corroborated lowercase id normalizes uppercase");
+// <<< EXT-44 L1
+
+// >>> EXT-44 L2: uncorroborated bare ids of other boards stay unresolved
+// The guard is per-id: without a same-id citation the candidate cannot
+// qualify, so the prompt falls through to the first-words fallback.
+assert.equal(findFleetTaskReference("start TASKS-3 now"), null);
+assert.equal(findFleetTaskReference("plan PROJ-1 and MOVE-3 across the boards"), null);
+// <<< EXT-44 L2
+
+// >>> EXT-44 L3: prose acronyms never resolve, alone or ahead of a citation
+// Acronyms share the id shape (whole tokens on word boundaries), so the
+// corroboration guard is what keeps them unlabeled: they resolve only
+// against a citation of the same id, which prose never carries. The pinned
+// TEXT-1 and SECT-2 prompts above stay null through the same guard.
+assert.equal(findFleetTaskReference("encode the payload as UTF-8 for transport"), null);
+assert.equal(findFleetTaskReference("hash with SHA-256 then verify"), null);
+assert.equal(findFleetTaskReference("timestamp the entry ISO-8601 style"), null);
+assert.equal(
+	findFleetTaskReference("the UTF-8 boundary matters; read /home/x/.tasks/current/TASKS-3-20261128-0755-update-the-tasks-skill.md fully"),
+	"TASKS-3",
+	"an acronym ahead of a citation resolves the cited id, not the acronym",
+);
+// <<< EXT-44 L3
+
+// >>> EXT-44 L4: task-file citations of any board prefix compose id plus slug
+// The citation shape generalizes with the id: id plus the filename's slug
+// read as words, first citation winning across prefixes, child ids keeping
+// their second segment, the report-dir form matching the same basename shape.
+assert.equal(
+	resolveTaskSummary("Work TASKS-3 per /home/x/.pi/.tasks/current/TASKS-3-20261128-0755-update-the-tasks-skill.md"),
+	"TASKS-3 · update the tasks skill",
+);
+assert.equal(
+	resolveTaskSummary("deposit per .tasks/reports/MOVE-3-20261128-0810-move-the-board.md/01-plan.md"),
+	"MOVE-3 · move the board",
+	"a report-dir citation matches the same basename shape",
+);
+assert.equal(
+	resolveTaskSummary("Read /home/x/.pi/.tasks/current/ORCH-4-9-20261128-0820-orchestrate-the-fleet.md and follow it"),
+	"ORCH-4-9 · orchestrate the fleet",
+	"a child id keeps its second segment",
+);
+assert.equal(
+	resolveTaskSummary("Contract TASKS-3-20261128-0755-first-task-file.md; coordinate with PROJ-1-20261128-0800-second-task-file.md"),
+	"TASKS-3 · first task file",
+	"first citation wins across prefixes",
+);
+// <<< EXT-44 L4
+
+// >>> EXT-44 L5: the display chain and the width contract hold under longer prefixes
+// The chain keeps its order for non-EXT prompts (citation summary, then
+// first-words fallback for uncorroborated acronyms; the detached wording is
+// pinned byte-identical by the EXT-22 F1 block), and the summary cap keeps
+// deducting the id prefix, so a longer board prefix leaves a smaller slug
+// budget.
+assert.equal(
+	resolveTaskDisplayLabel("Work TASKS-3 per /home/x/.pi/.tasks/current/TASKS-3-20261128-0755-update-the-tasks-skill.md"),
+	"TASKS-3 · update the tasks skill",
+	"the citation summary wins the display chain for non-EXT prompts",
+);
+assert.equal(
+	resolveTaskDisplayLabel("encode the payload as UTF-8 for transport"),
+	"encode the payload as UTF-8 for transport",
+	"an uncorroborated acronym prompt takes the first-words fallback",
+);
+{
+	const longSlug = "DASHBOARD-7-20261128-0900-" + "word-".repeat(20).slice(0, -1) + ".md";
+	const summary = resolveTaskSummary(`read .tasks/current/${longSlug} now`);
+	assert.ok(summary, "a DASHBOARD-7 citation resolves a summary");
+	assert.ok(summary.startsWith("DASHBOARD-7 · "), `the capped summary keeps its id prefix, got ${JSON.stringify(summary)}`);
+	assert.ok(summary.length <= TASK_LABEL_MAX_WIDTH, `summary ${JSON.stringify(summary)} exceeds ${TASK_LABEL_MAX_WIDTH}`);
+	assert.ok(summary.endsWith("…"), `the truncated summary ${JSON.stringify(summary)} lacks an ellipsis`);
+}
+// <<< EXT-44 L5
+
 console.log(`periscope-task-label: all assertions passed`);
