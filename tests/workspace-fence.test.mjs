@@ -2363,6 +2363,174 @@ try {
 	);
 	check("an unset FENCE_DISABLE arms the gate (headless block, no channel flow)", unsetBlock && unsetBlock.block, true);
 
+	// --- EXT-51: the session-scoped /fence toggle ------------------------
+	// The in-session switch over the launch floor: the factory registers a
+	// /fence command (off, on, status; bare is status) whose handler is the
+	// only mutator of a closure-scoped disarmed flag the tool_call handler
+	// consults as its first statement on every verdict. Disarmed is the
+	// same inert semantics FENCE_DISABLE carries at registration: the
+	// handler passes everything untouched and consults no seal, no roots,
+	// no scan, no prompt, no forward. FENCE_DISABLE at launch is a floor,
+	// not a default: the launch-disabled session stays disarmed for its
+	// whole life (/fence on refuses) while /fence status still reports the
+	// posture, so the command registers unconditionally. The flag is
+	// session-scoped and in-memory only: a fresh factory invocation starts
+	// armed, and nothing persists or exposes the flag.
+	const recordingPi = () => {
+		const handlers = [];
+		const commands = [];
+		cwdScopeGate({
+			on(name, handler) {
+				handlers.push({ name, handler });
+			},
+			registerCommand(name, options) {
+				commands.push({ name, options });
+			},
+		});
+		return { handlers, commands };
+	};
+	const ctxNotifying = (hasUI = true) => {
+		const notifications = [];
+		const ctx = {
+			cwd: cwdDir,
+			hasUI,
+			ui: {
+				notify: (message, level) => notifications.push({ message, level }),
+				select: async () => {
+					throw new Error("the disarmed handler must not prompt");
+				},
+			},
+		};
+		return { ctx, notifications };
+	};
+	const armed = recordingPi();
+	check("the toggle factory still registers exactly one tool_call handler", armed.handlers.length, 1);
+	check("the toggle factory registers exactly one command", armed.commands.length, 1);
+	check("the registered command is fence", armed.commands[0] ? armed.commands[0].name : "missing", "fence");
+	check(
+		"the fence command carries a description",
+		typeof armed.commands[0]?.options.description === "string" && armed.commands[0].options.description.length > 0,
+		true,
+	);
+	check(
+		"the fence command handler is async",
+		armed.commands[0] ? armed.commands[0].options.handler.constructor.name : "missing",
+		"AsyncFunction",
+	);
+	// The command handler extracts defensively so the red run fails as
+	// checks instead of crashing the suite on the missing registration.
+	const fenceCommand = armed.commands[0]?.options?.handler;
+	const callFence = async (out, arg) => {
+		if (typeof fenceCommand !== "function") return;
+		await fenceCommand(arg, out.ctx);
+	};
+	const armedOut = ctxNotifying();
+	await callFence(armedOut, "status");
+	check("status on a fresh session reports armed", armedOut.notifications[0]?.message.includes("armed for this session"), true);
+	check("the armed status does not report disarmed", armedOut.notifications[0]?.message.includes("disarmed"), false);
+	checkContains("the armed status names the launch posture", armedOut.notifications[0]?.message ?? "", "FENCE_DISABLE unset");
+	const bareOut = ctxNotifying();
+	await callFence(bareOut, "");
+	check("a bare /fence reports the armed posture like status", bareOut.notifications[0]?.message.includes("armed for this session"), true);
+	const offOut = ctxNotifying();
+	await callFence(offOut, "off");
+	checkContains("the off notify reports the disarmed posture", offOut.notifications[0]?.message ?? "", "disarmed");
+	check("the off notify is informational", offOut.notifications[0]?.level, "info");
+	const disarmedPassRead = await armed.handlers[0].handler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		ctxNotifying(false).ctx,
+	);
+	check(
+		"the disarmed handler passes an out-of-scope read without prompting or blocking",
+		disarmedPassRead,
+		undefined,
+	);
+	const disarmedPassBash = await armed.handlers[0].handler(
+		{ toolName: "bash", input: { command: "cat /etc/passwd" } },
+		ctxNotifying(false).ctx,
+	);
+	check(
+		"the disarmed handler passes an out-of-scope bash call without prompting or blocking",
+		disarmedPassBash,
+		undefined,
+	);
+	const headlessOff = ctxNotifying(false);
+	await callFence(headlessOff, "off");
+	await callFence(headlessOff, "on");
+	check("a headless off records no notify", headlessOff.notifications.length, 0);
+	const headlessOn = ctxNotifying(false);
+	await callFence(headlessOn, "off");
+	const headlessDisarmedRead = await armed.handlers[0].handler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		headlessOn.ctx,
+	);
+	check("a headless off still disarms the handler", headlessDisarmedRead, undefined);
+	const onOut = ctxNotifying();
+	await callFence(onOut, "on");
+	checkContains("the on notify reports the armed posture", onOut.notifications[0]?.message ?? "", "armed for this session");
+	const rearmedBlock = await armed.handlers[0].handler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		{ cwd: cwdDir, hasUI: false, ui: { select: async () => "Yes" } },
+	);
+	check("/fence on re-arms the handler (headless block returns)", rearmedBlock && rearmedBlock.block, true);
+	checkContains("the re-armed block names the fence", rearmedBlock.reason ?? "", "blocked by the workspace-fence");
+	const disarmedStatus = ctxNotifying();
+	await callFence(disarmedStatus, "off");
+	await callFence(disarmedStatus, "status");
+	checkContains("status after off reports disarmed", disarmedStatus.notifications[0]?.message ?? "", "disarmed for this session");
+	checkContains("the disarmed status names the launch posture", disarmedStatus.notifications[0]?.message ?? "", "FENCE_DISABLE unset");
+	const usageOut = ctxNotifying();
+	await callFence(usageOut, "bogus");
+	check(
+		"an unknown argument answers with a usage notify naming off, on, and status",
+		["off", "on", "status"].every((word) => usageOut.notifications[0]?.message.includes(word)),
+		true,
+	);
+	const scopedSecond = recordingPi();
+	const scopedSecondBlock = await scopedSecond.handlers[0].handler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		{ cwd: cwdDir, hasUI: false, ui: { select: async () => "Yes" } },
+	);
+	check("a second factory invocation starts armed after the first went off", scopedSecondBlock && scopedSecondBlock.block, true);
+	const scopedSecondStatus = ctxNotifying();
+	const scopedSecondCommand = scopedSecond.commands[0]?.options?.handler;
+	if (typeof scopedSecondCommand === "function") {
+		await scopedSecondCommand("status", scopedSecondStatus.ctx);
+	}
+	check("the second session status reports armed", scopedSecondStatus.notifications[0]?.message.includes("armed for this session"), true);
+	process.env[FENCE_DISABLE_ENV] = "1";
+	const floored = recordingPi();
+	delete process.env[FENCE_DISABLE_ENV];
+	check("the launch-disabled factory still registers the fence command", floored.commands.length, 1);
+	const flooredPass = await floored.handlers[0].handler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		ctxNotifying(false).ctx,
+	);
+	check("the launch-disabled handler passes an out-of-scope read", flooredPass, undefined);
+	const flooredOn = ctxNotifying();
+	const flooredCommand = floored.commands[0]?.options?.handler;
+	if (typeof flooredCommand === "function") {
+		await flooredCommand("on", flooredOn.ctx);
+	}
+	checkContains("the launch-floor on refusal names FENCE_DISABLE", flooredOn.notifications[0]?.message ?? "", "FENCE_DISABLE");
+	check("the launch-floor on refusal is a warning", flooredOn.notifications[0]?.level, "warning");
+	const flooredStillPass = await floored.handlers[0].handler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		ctxNotifying(false).ctx,
+	);
+	check("the refused on leaves the handler passing", flooredStillPass, undefined);
+	const flooredOff = ctxNotifying();
+	if (typeof flooredCommand === "function") {
+		await flooredCommand("off", flooredOff.ctx);
+	}
+	checkContains("the launch-disabled off is a no-op notify naming the launch posture", flooredOff.notifications[0]?.message ?? "", "FENCE_DISABLE set");
+	const flooredStatus = ctxNotifying();
+	if (typeof flooredCommand === "function") {
+		await flooredCommand("status", flooredStatus.ctx);
+	}
+	checkContains("the launch-disabled status reports disarmed", flooredStatus.notifications[0]?.message ?? "", "disarmed for this session");
+	checkContains("the launch-disabled status names the launch posture", flooredStatus.notifications[0]?.message ?? "", "FENCE_DISABLE set");
+
 	// --- PISCOPE-2-2: the AST detection layer swap -----------------------
 	// Pins for the tree-sitter detection layer behind the unchanged
 	// BashScanResult contract: the EXT-34 sed closure (the pattern-first
