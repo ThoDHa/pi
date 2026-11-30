@@ -1238,13 +1238,18 @@ try {
 	delete process.env[CHILD_ASK_ROOT_ENV];
 	delete process.env[CHILD_ASK_TOKEN_ENV];
 	const registered = [];
+	const registeredCommands = [];
 	const stubPi = {
 		on(name, handler) {
 			registered.push({ name, handler });
 		},
+		registerCommand(name, options) {
+			registeredCommands.push({ name, options });
+		},
 	};
 	cwdScopeGate(stubPi);
 	check("factory registers exactly one handler", registered.length, 1);
+	check("factory registers the fence command beside the handler", registeredCommands.length, 1);
 	check("factory registers on tool_call", registered[0] ? registered[0].name : "none", "tool_call");
 	check(
 		"tool_call handler is async",
@@ -2313,9 +2318,13 @@ try {
 	check("FENCE_DISABLE_ENV export is the switch name", FENCE_DISABLE_ENV, "FENCE_DISABLE");
 	const registeredToolCallHandler = () => {
 		const captured = [];
+		const capturedCommands = [];
 		cwdScopeGate({
 			on(name, handler) {
 				captured.push({ name, handler });
+			},
+			registerCommand(name, options) {
+				capturedCommands.push({ name, options });
 			},
 		});
 		return captured.length === 1 && captured[0].name === "tool_call" ? captured[0].handler : null;
@@ -2477,8 +2486,8 @@ try {
 	const disarmedStatus = ctxNotifying();
 	await callFence(disarmedStatus, "off");
 	await callFence(disarmedStatus, "status");
-	checkContains("status after off reports disarmed", disarmedStatus.notifications[0]?.message ?? "", "disarmed for this session");
-	checkContains("the disarmed status names the launch posture", disarmedStatus.notifications[0]?.message ?? "", "FENCE_DISABLE unset");
+	checkContains("status after off reports disarmed", disarmedStatus.notifications.at(-1)?.message ?? "", "disarmed for this session");
+	checkContains("the disarmed status names the launch posture", disarmedStatus.notifications.at(-1)?.message ?? "", "FENCE_DISABLE unset");
 	const usageOut = ctxNotifying();
 	await callFence(usageOut, "bogus");
 	check(
@@ -5009,9 +5018,13 @@ try {
 	// live handler. The granted directory then admits through the
 	// handler's own per-call allowed-roots build.
 	const fwdRegistered = [];
+	const fwdRegisteredCommands = [];
 	const fwdStubPi = {
 		on(name, fwdHandler) {
 			fwdRegistered.push({ name, handler: fwdHandler });
+		},
+		registerCommand(name, options) {
+			fwdRegisteredCommands.push({ name, options });
 		},
 	};
 	cwdScopeGate(fwdStubPi);
@@ -5714,8 +5727,11 @@ try {
 	fs.rmSync(overlayPath, { force: true });
 	resetFenceAskState();
 	const persistRegistered = [];
+	const persistRegisteredCommands = [];
 	cwdScopeGate({ on(name, cb) {
 		persistRegistered.push(cb);
+	}, registerCommand(name, options) {
+		persistRegisteredCommands.push({ name, options });
 	} });
 	const persistHandler = persistRegistered[0];
 	const selections = [];

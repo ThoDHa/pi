@@ -41,6 +41,20 @@ leaves the session grant intact. The channel-forwarded prompt (child
 provenance) keeps its two-choice shape: it is the serving loop's own
 select, not a reuse of this one.
 
+The in-session switch is the `/fence` command: `off` disarms the
+session, `on` re-arms it, `status` (and bare `/fence`) reports the
+armed state plus the launch posture, and any other argument answers
+with a usage notify naming off, on, and status. The flag is
+factory-closure state, in-memory only: no agent tool call can reach
+it, only the user-typed command flips it, and a disarmed session is
+the same inert posture a `FENCE_DISABLE` launch carries (every gated
+call passes with no prompt, no block, no forward). The state does not
+survive a runtime replacement: /reload, /new, /resume, and /fork each
+re-run the factory and start armed, so `FENCE_DISABLE` stays the
+durable cross-session switch. A disarmed parent never stamps the flag
+into spawned children; a dispatched child starts armed unless its own
+launch env carries `FENCE_DISABLE`.
+
 ## Configuration
 
 - `extensions/workspace-fence.config.json`: the tracked portable
@@ -51,7 +65,7 @@ select, not a reuse of this one.
   directory into this file.
 - `PISCOPE_EXTRA_ROOTS`: colon-separated absolute paths appended to the
   union.
-- `FENCE_DISABLE`: set to any non-empty value, disarms the gate at registration (the factory registers an inert no-op handler and nothing prompts, blocks, or forwards, while every import route stays intact); unset or empty arms the gate unchanged.
+- `FENCE_DISABLE`: set to any non-empty value at launch, disarms the gate for the whole session (nothing prompts, blocks, or forwards, while every import route stays intact); unset or empty arms the gate. The posture is a floor: `/fence on` cannot override a launch with `FENCE_DISABLE` set, and `/fence status` reports it; the in-session switch for a fence-on launch is `/fence off` (Policy above).
 
 The union evaluates once per process (memoized): a config or env edit
 mid-session needs a restart. Dispatched children receive their starting

@@ -15,10 +15,21 @@
  *
  * Wiring: the factory registers one tool_call handler over the six
  * path-bearing tools (read, write, edit, grep, find, ls), gating the
- * `path` input field, unless FENCE_DISABLE is set to any non-empty
- * value, in which case the registration is an inert no-op handler and
- * the session runs ungated (the sanctioned off-switch; the export
- * surface and every import route stay intact). In-scope verdicts pass through untouched and
+ * `path` input field, plus the /fence command, the in-session switch
+ * over the launch posture (off, on, status; bare is status). The
+ * handler consults a closure-scoped armed flag as its first statement
+ * on every call: a disarmed session passes every call untouched (the
+ * same inert semantics the FENCE_DISABLE launch posture carries; the
+ * seal, the roots, the bash scan, every prompt, and the child forward
+ * branch are never consulted), and the export surface and every
+ * import route stay intact in either posture. FENCE_DISABLE at launch
+ * is a floor, not a default: the session it launches stays disarmed
+ * for its whole life (/fence on refuses), while /fence off, on, and
+ * status flip and report the in-session state, in-memory only, and
+ * every runtime replacement (/reload, /new, /resume, and /fork re-run
+ * the factory) starts armed again; a disarmed parent never stamps the
+ * flag into spawned children, so a dispatched child starts armed
+ * unless its own launch env carries FENCE_DISABLE. In-scope verdicts pass through untouched and
  * prompt nothing. An out-of-scope verdict in a UI session (ctx.hasUI)
  * asks via ctx.ui.select with the three choices FENCE_ASK_CHOICES
  * (["Yes", "Yes, always", "No"], the permission-gate precedent
@@ -370,14 +381,18 @@ export const FENCE_CONFIG_FILE = "workspace-fence.config.json";
 export const FENCE_LOCAL_CONFIG_FILE = "workspace-fence.local.json";
 
 /**
- * Environment variable that disarms the gate at registration: set to
- * any non-empty value, the default factory registers an inert no-op
- * tool_call handler and nothing prompts, blocks, or forwards for the
- * session. This is the sanctioned off-switch for intervals the user
- * rules the fence off: the import graph stays intact (module-level
- * consumers such as the subagent extension keep resolving their
- * imports, unlike a source-level rename or stub which fails extension
- * load), and unset or empty arms the gate unchanged.
+ * Environment variable that disarms the gate for the whole session:
+ * set to any non-empty value at registration, the default factory
+ * captures the launch posture and the tool_call handler passes every
+ * call untouched, so nothing prompts, blocks, or forwards for the
+ * session. This is the sanctioned cross-session off-switch: the
+ * import graph stays intact (module-level consumers such as the
+ * subagent extension keep resolving their imports, unlike a
+ * source-level rename or stub which fails extension load), and unset
+ * or empty arms the gate unchanged. The posture is a floor, not a
+ * default: /fence on cannot override a launch with FENCE_DISABLE set,
+ * while the in-session /fence toggle covers the intervals a launch
+ * flag cannot reach.
  */
 export const FENCE_DISABLE_ENV = "FENCE_DISABLE";
 
@@ -1955,16 +1970,23 @@ export const FENCE_ASK_CHOICES = [FENCE_ASK_CHOICE_YES, FENCE_ASK_CHOICE_ALWAYS,
  * failure warns without touching the session grant (fail-safe); an
  * ask without an escaping candidate (degraded seal, unusable input)
  * has nothing to persist, so its always answer behaves as plain Yes.
- * The FENCE_DISABLE environment variable (FENCE_DISABLE_ENV), when set
- * to any non-empty value at registration, swaps the armed handler for
- * an inert no-op: every tool_call returns undefined without consulting
- * the seal, the allowed roots, or the filesystem, and no prompt is
- * ever raised. Unset or empty registers the armed handler below.
+ * The FENCE_DISABLE environment variable (FENCE_DISABLE_ENV), when
+ * set to any non-empty value at registration, captures the launch
+ * posture: the handler passes every call with no seal, root, scan,
+ * prompt, or forward consulted, and /fence on refuses for the whole
+ * session, so a deliberate launch-time isolation decision holds. The
+ * in-session /fence command (off, on, status; bare is status) is the
+ * only mutator of the closure-scoped armed flag the handler consults
+ * first on every call, so no agent tool call can reach it and every
+ * factory re-invocation (the runtime replacement behind /reload,
+ * /new, /resume, and /fork) starts armed. Unset or empty leaves the
+ * gate armed at launch.
  */
 export default function (pi: ExtensionAPI) {
-	const disabled = (process.env[FENCE_DISABLE_ENV] ?? "").length > 0;
+	const launchDisabled = (process.env[FENCE_DISABLE_ENV] ?? "").length > 0;
+	let disarmed = false;
 	pi.on("tool_call", async (event, ctx) => {
-		if (disabled) return undefined;
+		if (launchDisabled || disarmed) return undefined;
 		const shared = {
 			toolName: event.toolName,
 			input: event.input as Record<string, unknown>,
@@ -2009,5 +2031,56 @@ export default function (pi: ExtensionAPI) {
 			}
 		}
 		return undefined;
+	});
+
+	// The in-session switch over the launch floor: the factory closure
+	// is the only thing that can reach the flag, so a user-typed command
+	// is the only mutator and no agent tool call can flip it. Registers
+	// in launch-disabled sessions too, so status reports the posture
+	// and on explains the refusal.
+	pi.registerCommand("fence", {
+		description: "Show or switch the workspace-fence session posture (off, on, status)",
+		handler: async (args, ctx) => {
+			const arg = (args ?? "").trim().toLowerCase();
+			if (arg === "off") {
+				if (launchDisabled) {
+					if (ctx.hasUI) {
+						ctx.ui.notify("fence: already disarmed by the launch posture (FENCE_DISABLE set); nothing changed", "info");
+					}
+					return;
+				}
+				disarmed = true;
+				if (ctx.hasUI) {
+					ctx.ui.notify("fence: disarmed for this session; every gated call passes until /fence on or a runtime replacement re-arms", "info");
+				}
+				return;
+			}
+			if (arg === "on") {
+				if (launchDisabled) {
+					if (ctx.hasUI) {
+						ctx.ui.notify("fence: /fence on refused: FENCE_DISABLE is set and holds for the whole session; unset it and restart pi to arm the gate", "warning");
+					}
+					return;
+				}
+				disarmed = false;
+				if (ctx.hasUI) {
+					ctx.ui.notify("fence: armed for this session", "info");
+				}
+				return;
+			}
+			if (arg === "" || arg === "status") {
+				const state = launchDisabled || disarmed ? "disarmed" : "armed";
+				const posture = launchDisabled
+					? "FENCE_DISABLE set; the launch floor holds for the whole session"
+					: "FENCE_DISABLE unset";
+				if (ctx.hasUI) {
+					ctx.ui.notify(`fence: ${state} for this session (launch posture: ${posture})`, "info");
+				}
+				return;
+			}
+			if (ctx.hasUI) {
+				ctx.ui.notify("fence: usage /fence off, /fence on, or /fence status (bare /fence reports the posture)", "info");
+			}
+		},
 	});
 }
