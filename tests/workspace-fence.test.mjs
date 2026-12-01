@@ -1960,6 +1960,45 @@ try {
 		"ask",
 	);
 
+	// EXT-50 (candidate fidelity): the reconstructed argument text is the
+	// text bash hands to exec, so the ask candidate names a spelling bash
+	// can actually pass. A double-quoted backslash-led mention keeps its
+	// backslash (the five-follower rule), resolves relative under the
+	// session cwd, and passes: bash cannot reach the out-of-scope target
+	// through the quoted spelling, and the manufactured bare-absolute
+	// operand this fix removes is what asked on these shapes before.
+	check(
+		"a double-quoted backslash-led absolute mention passes (the faithful spelling resolves relative)",
+		(await bashGate({ input: { command: 'echo "\\/etc/passwd is only prose"' } })).action,
+		"pass",
+	);
+	check(
+		"a double-quoted backslash-led tilde mention passes (no manufactured home expansion)",
+		(await bashGate({ input: { command: 'echo "\\~/secret.txt is only prose"' } })).action,
+		"pass",
+	);
+	check(
+		"the unquoted spelling of the same mention still asks",
+		(await bashGate({ input: { command: "echo /etc/passwd is only prose" } })).action,
+		"ask",
+	);
+	// the work-log prose-path shape: the payload ends in a colon and a
+	// backslash-n, bash hands the command colon-backslash-n, so the ask
+	// title must quote the bash-faithful candidate, not the manufactured
+	// colon-n tail the old collapse produced
+	const proseAsk = (await bashGate({ input: { command: `printf "logging ${outsideDir}/fence.md:\\n" | tail -1` } }));
+	check("the quoted prose-path payload still asks (candidate fidelity does not open the boundary)", proseAsk.action, "ask");
+	checkContains(
+		"the prose ask title quotes the bash-faithful colon-backslash-n candidate",
+		proseAsk.title,
+		`"${outsideDir}/fence.md:\\n"`,
+	);
+	check(
+		"a quoted redirect destination with an escaped dollar still asks",
+		(await bashGate({ input: { command: `echo x > "${outsideDir}/capture\\$x.txt"` } })).action,
+		"ask",
+	);
+
 	// executor shapes gate payload operands inside quotes
 	check("bash -c payload outside asks", (await bashGate({ input: { command: "bash -c 'cat /etc/passwd'" } })).action, "ask");
 	check("sh -c payload outside asks", (await bashGate({ input: { command: "sh -c 'ls /etc'" } })).action, "ask");
@@ -2292,6 +2331,100 @@ try {
 	// node, and bash itself rejects the spelling before anything runs,
 	// so the lexical bail pin re-derives to the ERROR-only class.
 	check("a stray parenthesized group parses without an ERROR tree", (await scan("ls (x)")).bail, false);
+
+	// EXT-50 (candidate fidelity): inside double quotes bash collapses a
+	// backslash pair only before dollar, backtick, double quote,
+	// backslash, or a literal newline, and keeps the backslash literal
+	// before every other follower; the reconstructed pieces are the argv
+	// text, never a scanner-manufactured spelling.
+	check(
+		"scan keeps the backslash before a non-escape follower in a quoted piece",
+		JSON.stringify((await scan('cat "inside/my\\file.txt"')).operands),
+		JSON.stringify(["inside/my\\file.txt"]),
+	);
+	check(
+		"scan collapses a doubled backslash before a quoted newline pair left-to-right as bash does",
+		JSON.stringify((await scan(`cat "inside/a\\\\\nb.txt"`)).operands),
+		JSON.stringify(["inside/a\\"]),
+	);
+	check(
+		"scan glues a backslash-newline pair inside a quoted piece before the split",
+		JSON.stringify((await scan(`cat "${outsideDir}/one\\\ntwo.txt"`)).operands),
+		JSON.stringify([`${outsideDir}/onetwo.txt`]),
+	);
+	check(
+		"scan extracts the bash-faithful colon-backslash-n prose operand",
+		JSON.stringify((await scan(`printf "logging ${outsideDir}/fence.md:\\n" | tail -1`)).operands),
+		JSON.stringify([`${outsideDir}/fence.md:\\n`]),
+	);
+	check(
+		"scan extracts the backslash-carrying agents-shaped quoted mention",
+		JSON.stringify((await scan('echo "see ~/.agents/skills/fence/SKILL.md\\n"')).operands),
+		JSON.stringify(["~/.agents/skills/fence/SKILL.md\\n"]),
+	);
+	check(
+		"scan collapses a redirect destination's escaped backslash as bash does",
+		JSON.stringify((await scan(`echo x > "${outsideDir}/capture\\\\x.txt"`)).operands),
+		JSON.stringify([`${outsideDir}/capture\\x.txt`]),
+	);
+	check(
+		"scan collapses a redirect destination's escaped dollar as bash does",
+		JSON.stringify((await scan(`echo x > "${outsideDir}/capture\\$x.txt"`)).operands),
+		JSON.stringify([`${outsideDir}/capture$x.txt`]),
+	);
+	check(
+		"scan keeps the sed glued -f word value with its bash backslash",
+		JSON.stringify((await scan(`sed -f${outsideDir}/a\\\\b.sed inside/file.txt`)).operands),
+		JSON.stringify([`${outsideDir}/a\\b.sed`, "inside/file.txt"]),
+	);
+	check(
+		"scan collapses a translated-string redirect destination's escaped dollar as bash does",
+		JSON.stringify((await scan(`echo x > $"${outsideDir}/capture\\$x.txt"`)).operands),
+		JSON.stringify([`${outsideDir}/capture$x.txt`]),
+	);
+	check(
+		"scan collapses a doubled backslash in a translated-string piece as bash does",
+		JSON.stringify((await scan(`echo $"see ${outsideDir}\\\\z.txt"`)).operands),
+		JSON.stringify([`${outsideDir}\\z.txt`]),
+	);
+	check(
+		"scan keeps single-quoted backslashes literally (unchanged surface)",
+		JSON.stringify((await scan(`cat 'inside/my\\file.txt'`)).operands),
+		JSON.stringify(["inside/my\\file.txt"]),
+	);
+	check(
+		"scan keeps the executor payload re-split posture over payload backslash sequences (unchanged surface)",
+		JSON.stringify((await scan(`bash -c 'cat "${outsideDir}\\\\p.txt" /etc/passwd'`)).operands),
+		JSON.stringify([`${outsideDir}\\p.txt`, "/etc/passwd"]),
+	);
+	check(
+		"scan keeps the sed quoted glued -f value through the canceling reads (unchanged surface)",
+		JSON.stringify((await scan(`sed -f"${outsideDir}/a\\\\b.sed" inside/file.txt`)).operands),
+		JSON.stringify([`${outsideDir}/a\\b.sed`, "inside/file.txt"]),
+	);
+	check(
+		"scan collapses the five followers inside quoted pieces as bash does (unchanged companions)",
+		JSON.stringify([
+			(await scan(`cat "inside/a\\\\b.txt"`)).operands,
+			(await scan(`cat "inside/cost\\$5.txt"`)).operands,
+			(await scan("cat \"inside/a\\`b.txt\"")).operands,
+			(await scan('cat "inside/a\\"q.txt"')).operands,
+		]),
+		JSON.stringify([
+			["inside/a\\b.txt"],
+			["inside/cost$5.txt"],
+			["inside/a`b.txt"],
+			["inside/a\"q.txt"],
+		]),
+	);
+	check(
+		"scan keeps substitution detection off behind escaped dollars and backticks",
+		JSON.stringify([
+			(await scan(`cat "inside/cost\\$5.txt"`)).substitution,
+			(await scan("cat \"inside/a\\`b.txt\"")).substitution,
+		]),
+		JSON.stringify([false, false]),
+	);
 
 	// the factory handler maps bash events onto the shared ask/block machinery
 	check(
