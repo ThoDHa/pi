@@ -906,6 +906,7 @@ try {
 	const previousSourcesEnv = process.env[EXTRA_ROOTS_ENV];
 	process.env[EXTRA_ROOTS_ENV] = outsideDir;
 	try {
+		pinFenceLocalOverlayPath(path.join(fixtureRoot, FENCE_LOCAL_CONFIG_FILE));
 		const sources = fenceExtraRootSources();
 		check("the source breakdown memoizes across calls", fenceExtraRootSources() === sources, true);
 		check(
@@ -923,10 +924,29 @@ try {
 			JSON.stringify([...new Set([...sources.configRoots, ...sources.overlayRoots, ...sources.envRoots])]),
 		);
 	} finally {
+		resetFenceLocalOverlayPath();
 		if (previousSourcesEnv === undefined) delete process.env[EXTRA_ROOTS_ENV];
 		else process.env[EXTRA_ROOTS_ENV] = previousSourcesEnv;
 	}
 	resetFenceExtraRoots();
+
+	// the loader half of the pin seam: a seeded fixture overlay feeds
+	// the source breakdown on machines with no real local file, where
+	// the empty-overlay check above alone cannot catch a seam regression
+	const pinnedOverlayPath = path.join(fixtureRoot, FENCE_LOCAL_CONFIG_FILE);
+	fs.writeFileSync(pinnedOverlayPath, JSON.stringify({ extraRoots: [outsideDir] }));
+	try {
+		pinFenceLocalOverlayPath(pinnedOverlayPath);
+		resetFenceExtraRoots();
+		check(
+			"the source breakdown reads the overlay through the pinned path",
+			fenceExtraRootSources().overlayRoots.includes(outsideDir),
+			true,
+		);
+	} finally {
+		resetFenceLocalOverlayPath();
+		resetFenceExtraRoots();
+	}
 
 	// --- env-integrated roots: PISCOPE_EXTRA_ROOTS set around the case --
 	const envKey = EXTRA_ROOTS_ENV;

@@ -726,21 +726,22 @@ export interface FenceOverlayMergeIo {
 }
 
 /**
- * The overlay path the interactive always branch persists through:
- * the module directory's untracked overlay by default. Suites re-pin
- * it with pinFenceLocalOverlayPath so a test-driven always choice
- * writes a fixture path, never the live file;
+ * The overlay path the loader reads and the interactive always
+ * branch persists through: the module directory's untracked overlay
+ * by default. Suites re-pin it with pinFenceLocalOverlayPath so a
+ * test-driven always choice writes a fixture path and the loader
+ * reads that same fixture, never the live file;
  * resetFenceLocalOverlayPath restores the default.
  */
 let pinnedLocalOverlayPath: string | null = null;
 
-/** The overlay path the always branch persists through (see above). */
+/** The overlay path the loader reads and the always branch persists through (see above). */
 export function fenceLocalOverlayPath(): string {
 	if (pinnedLocalOverlayPath !== null) return pinnedLocalOverlayPath;
 	return path.join(path.dirname(fileURLToPath(import.meta.url)), FENCE_LOCAL_CONFIG_FILE);
 }
 
-/** Point the always branch's persistence at a suite fixture path. */
+/** Point the loader's overlay read and the always branch's persistence at a suite fixture path. */
 export function pinFenceLocalOverlayPath(overlayPath: string): void {
 	pinnedLocalOverlayPath = overlayPath;
 }
@@ -1162,8 +1163,9 @@ export function resetGrammarSeal(): void {
 /**
  * The per-source breakdown of every extra-root source behind the
  * factory's allowed-root build: the tracked config and the optional
- * local overlay read from the directory this module sits in (the
- * cooldown.json precedent), plus PISCOPE_EXTRA_ROOTS. The sources stay
+ * local overlay read through fenceLocalOverlayPath (the module
+ * directory's untracked file by default, so a suite pin redirects
+ * loader and writer alike), plus PISCOPE_EXTRA_ROOTS. The sources stay
  * split so the spawn composition can feed each origin into its own
  * InheritedRootsInput field and a dispatched child inherits exactly
  * the scope the parent's gate enforces; fenceExtraRoots stays the one
@@ -1196,7 +1198,7 @@ function evaluateFenceExtraRoots(): FenceExtraRootCache {
 	const moduleDir = path.dirname(fileURLToPath(import.meta.url));
 	const sources: FenceExtraRootSources = {
 		configRoots: readFenceRootsFile(path.join(moduleDir, FENCE_CONFIG_FILE), FENCE_CONFIG_FILE, false, os.homedir()),
-		overlayRoots: readFenceRootsFile(path.join(moduleDir, FENCE_LOCAL_CONFIG_FILE), FENCE_LOCAL_CONFIG_FILE, true, os.homedir()),
+		overlayRoots: readFenceRootsFile(fenceLocalOverlayPath(), FENCE_LOCAL_CONFIG_FILE, true, os.homedir()),
 		envRoots: parseExtraRoots(process.env[EXTRA_ROOTS_ENV]),
 	};
 	const union = mergeRoots(mergeRoots([...sources.configRoots], sources.overlayRoots), sources.envRoots);
