@@ -25,9 +25,11 @@
  * boundary lengths),
  * per-slot agent nodes on the detached-job snapshot, the
  * replace-by-id detached-snapshot upsert (array identity preserved),
- * and the globalThis-converged shared dispatch state the viewer
+ * the globalThis-converged shared dispatch state the viewer
  * extension reads (one state object across module instances,
- * in-place clears).
+ * in-place clears), and the EXT-43 provider-routing origin fields
+ * (routingOrigin/routingGroup) the seeds record onto nodes at
+ * creation and mergeAgentUpdate merges like every other field.
  */
 
 import assert from "node:assert/strict";
@@ -212,6 +214,34 @@ assert.equal(rosterNode?.thinkingLevel, "max");
 const barePicked = runtime.startAgent(runtimeTask.id, 1, 1, { agent: "scout" }, NOW + 2_000);
 assert.equal(barePicked.model, undefined);
 assert.equal(barePicked.thinkingLevel, undefined);
+
+// --- routing origin: the EXT-43 provider-routing layer records where an agent's model came from ---
+
+// The seed carries the origin resolved at the resolveDispatchRuntime seam
+// (override | group | frontmatter | session, plus the group name when the
+// origin is the group); both node-creation entrypoints record it like the
+// runtime pair.
+const originRegistry = createDispatchRegistry();
+const originTask = originRegistry.startTask({ mode: "single", prompt: "routing origin", now: NOW });
+originRegistry.startRound(originTask.id, [{ agent: "planner", routingOrigin: "group", routingGroup: "zai" }], NOW);
+const originNode = originRegistry.getTask(originTask.id)?.rounds[0]?.agents[0];
+assert.equal(originNode?.routingOrigin, "group", "startRound records the routing origin on the node");
+assert.equal(originNode?.routingGroup, "zai", "startRound records the routing group name on the node");
+
+const overridePicked = originRegistry.startAgent(
+	originTask.id,
+	1,
+	0,
+	{ agent: "scout", routingOrigin: "override" },
+	NOW + 1_000,
+);
+assert.equal(overridePicked.routingOrigin, "override", "startAgent records the routing origin at lazy pickup");
+assert.equal(overridePicked.routingGroup, undefined, "an override carries no group name");
+
+// A seed without the origin (the shape predating EXT-43) leaves both
+// undefined: the display surfaces render nothing for it.
+assert.equal(barePicked.routingOrigin, undefined);
+assert.equal(barePicked.routingGroup, undefined);
 
 // --- reset clears everything (session replacement) ---
 
@@ -517,6 +547,10 @@ mergeAgentUpdate(mergedNode, { thinkingLevel: "xhigh" });
 assert.equal(mergedNode.thinkingLevel, "xhigh", "the thinking level merges like every other defined field");
 mergeAgentUpdate(mergedNode, { thinkingLevel: undefined });
 assert.equal(mergedNode.thinkingLevel, "xhigh", "an absent thinking level never clobbers the node's recorded one");
+mergeAgentUpdate(mergedNode, { routingOrigin: "override" });
+assert.equal(mergedNode.routingOrigin, "override", "the routing origin merges like every other defined field");
+mergeAgentUpdate(mergedNode, { routingOrigin: undefined });
+assert.equal(mergedNode.routingOrigin, "override", "an absent routing origin never clobbers the node's recorded one");
 
 mergeAgentUpdate(mergedNode, { thinkingLog: [{ at: NOW, text: "weighed the options" }] });
 assert.deepEqual(mergedNode.thinkingLog, [{ at: NOW, text: "weighed the options" }], "the thinking log merges like every other defined field");
