@@ -30,7 +30,11 @@
  * 1-3 surface (the headless forward branch, the child-scoped roots
  * build), and the fence-ask entry loads standalone and its factory
  * registers the session lifecycle pair, the live-load discipline the
- * incident rule demands of every loadable entry. The EXT-33 layer
+ * incident rule demands of every loadable entry; the child
+ * completion-writer extension the detached spawn provisions into
+ * children via -e loads standalone and stays inert without its env
+ * (the loadable-entry rule covers the provisioned child side too).
+ * The EXT-33 layer
  * drives the two-hop grandchild inheritance through the spawn site's
  * exported composition (buildChildInheritedRootsEnvValue): the top
  * session's env-carried root must survive into the grandchild's
@@ -164,6 +168,38 @@ checkContains(
 	spawnSiteSource,
 	"const inheritedRootsValue = buildChildInheritedRootsEnvValue({",
 );
+
+let writerModule = null;
+let writerImportError = null;
+try {
+	writerModule = await import("../extensions/subagent/completion-writer.ts");
+} catch (error) {
+	writerImportError = error;
+}
+check("the child completion-writer module loads standalone", writerImportError, null);
+if (writerModule) {
+	check("the completion-writer names its env contract", typeof writerModule.COMPLETION_FILE_ENV, "string");
+	const writerRegistrations = [];
+	let writerThrew = null;
+	const savedWriterEnv = process.env[writerModule.COMPLETION_FILE_ENV];
+	delete process.env[writerModule.COMPLETION_FILE_ENV];
+	try {
+		writerModule.default({
+			on(name, handler) {
+				writerRegistrations.push(String(name));
+			},
+		});
+	} catch (error) {
+		writerThrew = error;
+	}
+	check("the completion-writer factory completes without its env", writerThrew, null);
+	check(
+		"the completion-writer registers nothing without its env",
+		writerRegistrations.join(","),
+		"",
+	);
+	if (savedWriterEnv !== undefined) process.env[writerModule.COMPLETION_FILE_ENV] = savedWriterEnv;
+}
 
 const fenceAskEntry = await import("../extensions/fence-ask/index.ts");
 check("the fence-ask entry loads standalone", typeof fenceAskEntry.default, "function");
