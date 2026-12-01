@@ -645,22 +645,41 @@ function recordSubstitutionKind(acc: ScanAccumulator, kind: string): void {
 /**
  * Bash's outside-quote escape rule: a backslash escapes the character
  * after it, so the pair collapses to the escaped character. The
- * grammar keeps escape_sequence nodes in word and string text, so the
- * processed text removes them exactly as bash hands the word to exec.
+ * grammar keeps escape_sequence nodes in word text, so the processed
+ * word text removes them exactly as bash hands the word to exec; the
+ * executor payload re-split applies the same rule to its quote-blind
+ * pieces (the designed fail-safe over-ask posture).
  */
 function unescapeBashText(text: string): string {
 	return text.replace(/\\(.)/g, "$1");
 }
 
 /**
+ * Bash's inside-double-quote escape rule: a backslash acts only before
+ * dollar, backtick, double quote, another backslash, or a literal
+ * newline. The first four pairs collapse to the follower and the
+ * backslash-newline pair vanishes entirely (a line continuation);
+ * every other backslash stays literal, so the processed text is the
+ * argv text bash hands to the command, never a manufactured spelling.
+ */
+function unescapeDoubleQuotedText(text: string): string {
+	return text
+		.replace(/\\\n/g, "")
+		.replace(/\\([$`"\\])/g, "$1");
+}
+
+/**
  * The quote-stripped, escape-processed text of one argument-shape
  * node: a word unescapes as bash does, a raw_string strips its single
  * quotes and keeps backslashes literally (bash cannot process escapes
- * there), a string strips its double quotes, a translated string
+ * there), a string strips its double quotes and applies the
+ * double-quote five-follower rule (dollar, backtick, double quote, and
+ * backslash pairs collapse to the follower, a backslash-newline pair
+ * vanishes, every other backslash stays literal), a translated string
  * strips its $" marker and reads as its plain double-quoted twin (no
- * translation installed means the text passes through unchanged),
- * and a concatenation joins its parts. This text drives identity,
- * flag, and cd matching.
+ * translation installed means the text passes through unchanged), and
+ * a concatenation joins its parts. This text drives identity, flag,
+ * and cd matching.
  */
 function processedTextOf(node: BashSyntaxNode): string {
 	switch (node.type) {
@@ -669,9 +688,9 @@ function processedTextOf(node: BashSyntaxNode): string {
 		case "raw_string":
 			return node.text.slice(1, -1);
 		case "string":
-			return node.text.slice(1, -1);
+			return unescapeDoubleQuotedText(node.text.slice(1, -1));
 		case "translated_string":
-			return node.text.slice(2, -1);
+			return unescapeDoubleQuotedText(node.text.slice(2, -1));
 		case "concatenation": {
 			let joined = "";
 			for (let i = 0; i < node.childCount; i++) {
@@ -691,7 +710,9 @@ function processedTextOf(node: BashSyntaxNode): string {
  * never split a bash word). Quoted and concatenated text splits on
  * whitespace into pieces, the user-settled R2 remedy: a path named
  * inside quoted prose gates, while the prose around it stays inert.
- * String pieces unescape (double quotes process escapes); raw_string
+ * String pieces carry the double-quote five-follower rule applied
+ * before the split, so a backslash-newline pair glues its surrounding
+ * text the way bash removes it and every piece is argv text; raw_string
  * pieces keep backslashes literally.
  */
 function piecesOfNode(node: BashSyntaxNode): string[] {
@@ -703,18 +724,12 @@ function piecesOfNode(node: BashSyntaxNode): string[] {
 			return inner.split(bashWhitespaceSplit).filter((piece) => piece.length > 0);
 		}
 		case "translated_string": {
-			const inner = node.text.slice(2, -1);
-			return inner
-				.split(bashWhitespaceSplit)
-				.filter((piece) => piece.length > 0)
-				.map(unescapeBashText);
+			const inner = unescapeDoubleQuotedText(node.text.slice(2, -1));
+			return inner.split(bashWhitespaceSplit).filter((piece) => piece.length > 0);
 		}
 		case "string": {
-			const inner = node.text.slice(1, -1);
-			return inner
-				.split(bashWhitespaceSplit)
-				.filter((piece) => piece.length > 0)
-				.map(unescapeBashText);
+			const inner = unescapeDoubleQuotedText(node.text.slice(1, -1));
+			return inner.split(bashWhitespaceSplit).filter((piece) => piece.length > 0);
 		}
 		case "concatenation": {
 			const parts: string[] = [];
@@ -1310,7 +1325,10 @@ function executorShapeInTokens(tokens: string[]): { any: boolean; shell: boolean
  * as script, a script-file flag consumes its value as a real file
  * operand, and once a script exists (from -e/--expression/-f/--file
  * or the first positional) every remaining positional is a file
- * operand. Deviation from GPS, deliberate: GPS consumes a separated
+ * operand. Token texts arrive already shell-processed through
+ * processedTextOf, so the glued script-file value pushes its slice
+ * without a second unescape (a second pass would halve backslash runs
+ * bash keeps). Deviation from GPS, deliberate: GPS consumes a separated
  * `-i`'s next argument as an in-place suffix, but GNU sed's suffix
  * attaches only in glued or =-form, so consuming a separated argument
  * would drop a real file operand, which in this fence is the silent
@@ -1365,7 +1383,7 @@ function sedArgRoles(argTokens: ArgumentToken[]): { extract: boolean; extraPiece
 				if (first2 === "-f") {
 					roles[i].extract = false;
 					explicitScript = true;
-					roles[i].extraPieces.push(unescapeBashText(text.slice(2)));
+					roles[i].extraPieces.push(text.slice(2));
 					continue;
 				}
 			}
