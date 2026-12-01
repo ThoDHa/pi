@@ -655,17 +655,21 @@ function unescapeBashText(text: string): string {
 }
 
 /**
- * Bash's inside-double-quote escape rule: a backslash acts only before
- * dollar, backtick, double quote, another backslash, or a literal
- * newline. The first four pairs collapse to the follower and the
- * backslash-newline pair vanishes entirely (a line continuation);
- * every other backslash stays literal, so the processed text is the
+ * Bash's inside-double-quote escape rule, applied as bash's
+ * left-to-right character scan: a backslash acts only before dollar,
+ * backtick, double quote, another backslash, or a literal newline. A
+ * newline pair vanishes (a line continuation) and the other four
+ * collapse to the follower; because the scan consumes the pair it
+ * matched, a doubled backslash leaves any following newline literal,
+ * and every other backslash stays literal. The processed text is the
  * argv text bash hands to the command, never a manufactured spelling.
  */
 function unescapeDoubleQuotedText(text: string): string {
-	return text
-		.replace(/\\\n/g, "")
-		.replace(/\\([$`"\\])/g, "$1");
+	return text.replace(/\\(\n|[$`"\\]|.)/g, (pair, follower: string) => {
+		if (follower === "\n") return "";
+		if (follower === "$" || follower === "`" || follower === '"' || follower === "\\") return follower;
+		return pair;
+	});
 }
 
 /**

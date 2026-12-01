@@ -2343,6 +2343,11 @@ try {
 		JSON.stringify(["inside/my\\file.txt"]),
 	);
 	check(
+		"scan collapses a doubled backslash before a quoted newline pair left-to-right as bash does",
+		JSON.stringify((await scan(`cat "inside/a\\\\\nb.txt"`)).operands),
+		JSON.stringify(["inside/a\\"]),
+	);
+	check(
 		"scan glues a backslash-newline pair inside a quoted piece before the split",
 		JSON.stringify((await scan(`cat "${outsideDir}/one\\\ntwo.txt"`)).operands),
 		JSON.stringify([`${outsideDir}/onetwo.txt`]),
