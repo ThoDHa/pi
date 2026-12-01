@@ -1921,14 +1921,18 @@ try {
 		"pass",
 	);
 
-	// quoted text gates (R2): the mention exemption was withdrawn by the
-	// recorded policy decision (Decision Log "PAUSE EXTENDED", 2026-11-23:
-	// fix-later remedy (a) semantics, not accepted-bypass) - a quoted path
-	// is the access, not a mention
+	// quoted text at a data position passes (SEMANTIC FLIP, EXT-52-1, the
+	// 2026-11-29 23:50 directive recorded in the task Work Log and the plan
+	// Decision Log: fencing matches command plus file path, so a path named
+	// inside quoted prose at a data position is a mention, not an access;
+	// this supersedes the PAUSE EXTENDED withdrawn-exemption ruling of
+	// 2026-11-23 for modeled data commands, while quoted real-access
+	// operands keep gating - the operand position is the access, the data
+	// position is not)
 	check(
-		"quoted path mentions ask",
+		"quoted path mentions pass at echo data positions (the directive supersedes PAUSE EXTENDED)",
 		(await bashGate({ input: { command: 'echo "see /etc/passwd for details"' } })).action,
-		"ask",
+		"pass",
 	);
 	// SEMANTIC FLIP (PISCOPE-2-2, sanctioned Blocks Q3): parentheses
 	// inside double quotes used to bail as unmodeled syntax; in bash they
@@ -1978,9 +1982,9 @@ try {
 		"pass",
 	);
 	check(
-		"the unquoted spelling of the same mention still asks",
+		"the unquoted spelling of the same mention passes at the echo data position (the EXT-52-1 flip)",
 		(await bashGate({ input: { command: "echo /etc/passwd is only prose" } })).action,
-		"ask",
+		"pass",
 	);
 	// the work-log prose-path shape: the payload ends in a colon and a
 	// backslash-n, bash hands the command colon-backslash-n, so the ask
@@ -2204,9 +2208,9 @@ try {
 	);
 	check("scan skips bare words and the command word", (await scan("echo hello")).operands.length, 0);
 	check(
-		"scan extracts quoted mention pieces",
+		"scan keeps quoted mention pieces inert at the echo data position (the EXT-52-1 role-model flip)",
 		JSON.stringify((await scan('echo "see /etc/passwd"')).operands),
-		JSON.stringify(["/etc/passwd"]),
+		JSON.stringify([]),
 	);
 	check(
 		"scan extracts a quoted operand",
@@ -2750,6 +2754,384 @@ try {
 		"sed -i consumes nothing and only the script positional is skipped",
 		JSON.stringify((await scan("sed -i 's/a/b/' file")).operands),
 		JSON.stringify([]),
+	);
+
+	// --- EXT-52-1: the stream seam extension and the command-aware ------
+	// --- argument-role model -------------------------------------------
+	// The role model moves path policy from all path-like text to operand
+	// positions: the sed role table generalizes into a per-command table
+	// (sed ported verbatim; grep, rg, cut, tr, echo, and the tasks CLI
+	// added), consulted fail-closed, so every unmodeled command, verb, and
+	// flag spelling keeps the current extraction. The 2026-11-29 23:50
+	// user directive (task Work Log) is the acceptance driver: fencing
+	// matches command plus file path, so path references in data-argument
+	// positions pass while quoted real-access operands keep gating. The
+	// data exemptions stay safe because the stdin-script seam extends to
+	// pipe-fed and xargs-fed streams: a pipeline stage carrying a
+	// stdin-script identity or xargs makes the upstream stages argument
+	// text seam-feed text whose path-like words gate as scope operands
+	// (the same word read the heredoc seam uses), which also closes the
+	// existing heredoc-fed xargs hole. BashScanResult publishes the seam
+	// contract (each seam-feed text with its consumer identity) so the
+	// EXT-52-2 danger re-parse consumes the published fields without
+	// re-running the seam analysis (the anti-re-walk guarantee). Every
+	// verdict flip below is deliberate, pinned here, and Decision-logged
+	// in the plan: the echo and tasks data passes, the R2 quoted-mention
+	// pass at data positions, the grep and rg pattern closure, the cut
+	// and tr delimiter closure, the heredoc-fed xargs hole closing, the
+	// raw-dollar backstop arming for the xargs consumer, and the
+	// write-then-execute residual pass (the echo-redirect and tee
+	// variants, pinned with their census rationale, never a silent pass).
+
+	// acceptance driver: board-write idioms carrying paths in message and
+	// digest text run headless (the 2026-11-29 23:50 directive shape)
+	const boardDir = `${customTmpDir}/board`;
+	const logWithOutsidePath = `tasks log --dir ${boardDir} EXT-52-file.md --from worker 'the report names ${outsideDir}/fence.md inside prose'`;
+	const reportWithOutsideDigest = `tasks report --dir ${boardDir} EXT-52-file.md --slug final-report --from worker --digest 'the digest names ${outsideDir}/fence.md'`;
+	check(
+		"a tasks log message referencing an out-of-scope path passes headless (the board-write idiom)",
+		(await bashGate({ input: { command: logWithOutsidePath }, hasUI: false })).action,
+		"pass",
+	);
+	check(
+		"the log message path extracts no operand (the message position is data)",
+		JSON.stringify((await scan(logWithOutsidePath)).operands),
+		JSON.stringify([boardDir]),
+	);
+	check(
+		"a tasks report digest referencing an out-of-scope path passes headless",
+		(await bashGate({ input: { command: reportWithOutsideDigest }, hasUI: false })).action,
+		"pass",
+	);
+	check(
+		"the report digest path extracts no operand (the digest value is data)",
+		JSON.stringify((await scan(reportWithOutsideDigest)).operands),
+		JSON.stringify([boardDir]),
+	);
+	check(
+		"a multi-token tasks log message is data in every token",
+		(await bashGate({ input: { command: `tasks log --dir ${boardDir} EXT-52-file.md --from worker 'two token' 'message ${outsideDir}/fence.md'` }, hasUI: false })).action,
+		"pass",
+	);
+	check(
+		"a path reference inside an echo data argument passes",
+		(await bashGate({ input: { command: `echo 'the notes live in ${outsideDir}/fence.md now'` } })).action,
+		"pass",
+	);
+	check(
+		"an echo flag spelling changes nothing (the printed-bytes proof is flag-independent)",
+		(await bashGate({ input: { command: `echo -n 'see ${outsideDir}/fence.md'` } })).action,
+		"pass",
+	);
+	check(
+		"an unmodeled echo flag spelling stays inert (echo cannot open or execute any argument)",
+		(await bashGate({ input: { command: `echo --weird ${outsideDir}/fence.md` } })).action,
+		"pass",
+	);
+	check(
+		"an in-scope echo data argument still passes (the role model resolves through the verdict core)",
+		(await bashGate({ input: { command: `echo ${insideDir}/file.txt` } })).action,
+		"pass",
+	);
+
+	// the tasks operand doctrine: the taskfile positional, the --dir
+	// value, and the report body file argument stay operands, so an
+	// out-of-scope task file, board root, or body still gates
+	check(
+		"a tasks taskfile positional stays an operand (an out-of-scope task file asks)",
+		(await bashGate({ input: { command: `tasks log --dir ${boardDir} ${outsideDir}/EXT-out.md --from worker 'clean message'` } })).action,
+		"ask",
+	);
+	check(
+		"a tasks --dir value stays an operand (an out-of-scope board root asks)",
+		(await bashGate({ input: { command: `tasks show EXT-52-file.md --dir ${outsideDir}/board` } })).action,
+		"ask",
+	);
+	check(
+		"a tasks report body file argument stays an operand (an out-of-scope body asks)",
+		(await bashGate({ input: { command: `tasks report --dir ${boardDir} EXT-52-file.md --slug final-report --from worker ${outsideDir}/body.md` } })).action,
+		"ask",
+	);
+	check(
+		"the tasks show and edit verb surfaces pass on the modeled flags (the family verbs)",
+		(await bashGate({ input: { command: `tasks show EXT-52-file.md --dir ${boardDir} --section 'Work Log'` } })).action,
+		"pass",
+	);
+	check(
+		"the tasks edit verb surface passes on the modeled flags",
+		(await bashGate({ input: { command: `tasks edit --dir ${boardDir} EXT-52-file.md --section 'Work Log'` } })).action,
+		"pass",
+	);
+
+	// the tasks fail-closed defaults: an unlisted verb and an unlisted
+	// flag spelling keep the current extraction, so a crafted path
+	// through either surfaces as an ask, never a silent allow
+	check(
+		"an unlisted tasks verb keeps the current extraction (fail-closed per verb)",
+		(await bashGate({ input: { command: `tasks unknown-verb ${outsideDir}/fence.md` } })).action,
+		"ask",
+	);
+	check(
+		"an unlisted tasks flag spelling keeps the current extraction (fail-closed per token)",
+		(await bashGate({ input: { command: `tasks log --dir ${boardDir} EXT-52-file.md --future-flag ${outsideDir}/fence.md 'clean message'` } })).action,
+		"ask",
+	);
+
+	// the grep and rg pattern closure: the pattern positional and the -e
+	// and --regexp values are matched text the tool never opens, never
+	// executes, and never re-emits, so they extract no operands, while
+	// the -f and --file values are real file reads and keep extracting
+	check(
+		"a grep pattern positional with slashes passes (the documented over-ask class closes)",
+		(await bashGate({ input: { command: "grep '/x/pattern' inside/file.txt" } })).action,
+		"pass",
+	);
+	check(
+		"grep -e pattern values extract no operands",
+		JSON.stringify((await scan("grep -e '/x/pattern' -e '/y/pattern' inside/file.txt")).operands),
+		JSON.stringify([]),
+	);
+	check(
+		"a grep --regexp value is consumed as data",
+		JSON.stringify((await scan("grep --regexp '/x/pattern' inside/file.txt")).operands),
+		JSON.stringify([]),
+	);
+	check(
+		"a grep file positional still gates (the pattern exemption stops at the pattern)",
+		(await bashGate({ input: { command: "grep '/x/pattern' '/y/real-file.txt'" } })).action,
+		"ask",
+	);
+	check(
+		"a quoted real-access operand under grep keeps gating",
+		(await bashGate({ input: { command: "grep pattern \"/etc/passwd\"" } })).action,
+		"ask",
+	);
+	check(
+		"a grep pattern-file flag value keeps extracting (a real file read)",
+		JSON.stringify((await scan("grep -f /tmp/patterns.txt inside/file.txt")).operands),
+		JSON.stringify(["/tmp/patterns.txt", "inside/file.txt"]),
+	);
+	check(
+		"a grep inline --file value keeps extracting",
+		JSON.stringify((await scan("grep --file=/tmp/patterns.txt inside/file.txt")).operands),
+		JSON.stringify(["/tmp/patterns.txt", "inside/file.txt"]),
+	);
+	check(
+		"an rg pattern positional passes",
+		(await bashGate({ input: { command: "rg '/x/pattern' inside/file.txt" } })).action,
+		"pass",
+	);
+	check(
+		"an rg --regexp value is consumed as data",
+		JSON.stringify((await scan("rg --regexp '/x/pattern' inside/file.txt")).operands),
+		JSON.stringify([]),
+	);
+	check(
+		"an rg pattern-file flag value keeps extracting",
+		JSON.stringify((await scan("rg -f /tmp/patterns.txt inside/file.txt")).operands),
+		JSON.stringify(["/tmp/patterns.txt", "inside/file.txt"]),
+	);
+
+	// the grep fail-closed collapse: any unlisted flag spelling collapses
+	// the command to the current extraction, because a value the table
+	// does not model can be a file the tool opens (--exclude-from is the
+	// grep precedent) and positional roles shift under flag accounting
+	// the table does not carry
+	check(
+		"an unlisted grep flag collapses to the current extraction",
+		(await bashGate({ input: { command: "grep --color=auto '/x/pattern' inside/file.txt" } })).action,
+		"ask",
+	);
+	check(
+		"an unlisted grep value flag cannot launder its file through the pattern exemption",
+		(await bashGate({ input: { command: "grep --exclude-from /tmp/patterns.txt '/x/pattern'" } })).action,
+		"ask",
+	);
+
+	// the cut and tr closures: cut spec values and tr set arguments are
+	// character specs the tool consumes and never opens, while cut file
+	// positionals keep extracting (cut opens them)
+	check(
+		"a cut separated delimiter value extracts no operand (the slash delimiter over-ask closes)",
+		JSON.stringify((await scan("cut -d / -f1 inside/file.txt")).operands),
+		JSON.stringify([]),
+	);
+	check(
+		"a cut inline long delimiter value extracts no operand",
+		JSON.stringify((await scan("cut --delimiter=/ -f1 inside/file.txt")).operands),
+		JSON.stringify([]),
+	);
+	check(
+		"a cut file positional still gates",
+		(await bashGate({ input: { command: `cut -d: -f1 ${outsideDir}/fence.md` } })).action,
+		"ask",
+	);
+	check(
+		"tr set arguments extract no operands (tr reads stdin only, never its argv)",
+		JSON.stringify((await scan("tr 'xy' '/e'")).operands),
+		JSON.stringify([]),
+	);
+	check(
+		"a tr set spelling with a slash passes with an in-scope redirect source",
+		(await bashGate({ input: { command: "tr 'xy' '/e' < inside/file.txt" } })).action,
+		"pass",
+	);
+
+	// the unmodeled fallback: printf, awk, and git stay unmodeled with
+	// the recorded reasons (format synthesis escapes, interpreter code,
+	// subcommand-dependent roles), so their path-like arguments keep the
+	// current extraction, pinned per command
+	check(
+		"printf stays unmodeled (its arguments keep extracting)",
+		JSON.stringify((await scan(`printf '%s\\n' ${outsideDir}/fence.md`)).operands),
+		JSON.stringify([`${outsideDir}/fence.md`]),
+	);
+	check(
+		"awk stays unmodeled (its arguments keep extracting)",
+		JSON.stringify((await scan(`awk '{print}' ${outsideDir}/fence.md`)).operands),
+		JSON.stringify([`${outsideDir}/fence.md`]),
+	);
+	check(
+		"git stays unmodeled (its arguments keep extracting)",
+		(await bashGate({ input: { command: `git log ${outsideDir}/fence.md` } })).action,
+		"ask",
+	);
+
+	// the stream seam extension: a pipeline stage carrying a stdin-script
+	// identity or xargs makes the upstream stages argument text seam-feed
+	// text whose path-like words gate as scope operands, so the data
+	// exemptions cannot open the pipe-fed smuggle classes
+	check(
+		"echo piped into a shell gates its upstream argument bytes",
+		(await bashGate({ input: { command: `echo ${outsideDir}/fence.md | bash` } })).action,
+		"ask",
+	);
+	check(
+		"echo piped into xargs gates its upstream argument bytes",
+		(await bashGate({ input: { command: `echo ${outsideDir}/fence.md | xargs ls` } })).action,
+		"ask",
+	);
+	check(
+		"an upstream stage before a mid-pipeline consumer gates",
+		(await bashGate({ input: { command: `echo ${outsideDir}/fence.md | cat | bash` } })).action,
+		"ask",
+	);
+	check(
+		"a consumer nested inside a compound stage gates the stages before it",
+		(await bashGate({ input: { command: `echo ${outsideDir}/fence.md | { cat | bash; }` } })).action,
+		"ask",
+	);
+	check(
+		"a consumer before a compound-stage emitter gates the emitter",
+		(await bashGate({ input: { command: `{ echo ${outsideDir}/fence.md; } | bash` } })).action,
+		"ask",
+	);
+	check(
+		"a quoted path mention rides toward a downstream consumer and gates",
+		(await bashGate({ input: { command: `echo "see ${outsideDir}/fence.md" | bash` } })).action,
+		"ask",
+	);
+	check(
+		"an in-scope seam operand resolves in scope (the seam routes through the verdict core)",
+		(await bashGate({ input: { command: `echo ${insideDir}/file.txt | bash` } })).action,
+		"pass",
+	);
+	check(
+		"the heredoc-fed xargs hole closes (xargs joins the consumer set)",
+		(await bashGate({ input: { command: `xargs ls << EOF\n${outsideDir}/fence.md\nEOF` } })).action,
+		"ask",
+	);
+	check(
+		"a heredoc continuation pipeline with a mid-pipeline xargs gates the body",
+		(await bashGate({ input: { command: `cat << 'EOF' | xargs ls | wc -l\ncat ${outsideDir}/fence.md\nEOF` } })).action,
+		"ask",
+	);
+	check(
+		"an in-scope heredoc-fed xargs body passes (the seam word gate resolves in scope)",
+		(await bashGate({ input: { command: `xargs ls << EOF\n${insideDir}/file.txt\nEOF` } })).action,
+		"pass",
+	);
+	check(
+		"the raw-dollar backstop arms for the xargs consumer (one consumer set, the over-ask pinned)",
+		(await bashGate({ input: { command: "xargs ls << 'EOF'\nsome $dollar text\nEOF" } })).action,
+		"ask",
+	);
+
+	// the consumer boundary: a non-executing downstream stage leaves the
+	// data posture intact, so the seam arms only where bytes can reach a
+	// consumer that opens or executes them
+	check(
+		"echo piped into grep stays data (grep never executes its input)",
+		(await bashGate({ input: { command: `echo ${outsideDir}/fence.md | grep x` } })).action,
+		"pass",
+	);
+	check(
+		"echo piped into cat stays data with an in-scope redirect",
+		(await bashGate({ input: { command: `echo ${outsideDir}/fence.md | cat > ${customTmpDir}/ext52-out.txt` } })).action,
+		"pass",
+	);
+
+	// the seam contract (the anti-re-walk guarantee): BashScanResult
+	// publishes each seam-feed text with its consumer identity and source
+	// posture, so the EXT-52-2 danger re-parse consumes the published
+	// fields without re-running the seam analysis
+	check(
+		"the seam contract publishes a heredoc feed with its consumer",
+		JSON.stringify((await scan(`bash << EOF\ncat ${outsideDir}/fence.md\nEOF`)).seamFeeds),
+		JSON.stringify([{ consumer: "bash", text: `cat ${outsideDir}/fence.md`, source: "heredoc body" }]),
+	);
+	check(
+		"the seam contract publishes a here-string feed with its consumer",
+		JSON.stringify((await scan(`bash <<< 'cat ${outsideDir}/fence.md'`)).seamFeeds),
+		JSON.stringify([{ consumer: "bash", text: `cat ${outsideDir}/fence.md`, source: "here-string value" }]),
+	);
+	check(
+		"the seam contract publishes a pipe-fed argument feed with its consumer",
+		JSON.stringify((await scan(`echo ${outsideDir}/fence.md | bash`)).seamFeeds),
+		JSON.stringify([{ consumer: "bash", text: `${outsideDir}/fence.md`, source: "pipe-fed argument text" }]),
+	);
+	check(
+		"the seam contract names xargs as the pipe-fed consumer",
+		JSON.stringify((await scan(`echo ${outsideDir}/fence.md | xargs ls`)).seamFeeds),
+		JSON.stringify([{ consumer: "xargs", text: `${outsideDir}/fence.md`, source: "pipe-fed argument text" }]),
+	);
+	check(
+		"the seam contract publishes the heredoc-fed xargs feed",
+		JSON.stringify((await scan(`xargs ls << EOF\n${outsideDir}/fence.md\nEOF`)).seamFeeds),
+		JSON.stringify([{ consumer: "xargs", text: `${outsideDir}/fence.md`, source: "heredoc body" }]),
+	);
+	check(
+		"the seam contract publishes one feed per feed-bearing stage",
+		JSON.stringify((await scan(`echo a | cat | bash`)).seamFeeds),
+		JSON.stringify([{ consumer: "bash", text: "a", source: "pipe-fed argument text" }]),
+	);
+	check(
+		"the seam contract stays empty without a consumer shape",
+		JSON.stringify((await scan(`echo ${outsideDir}/fence.md`)).seamFeeds),
+		JSON.stringify([]),
+	);
+
+	// the write-then-execute choreography is the one accepted residual
+	// pass (the plan Decision Log and its flip census): the choreography
+	// is fully visible in one parse and is declined on analysis cost (a
+	// write-then-read dataflow seam carries over-ask risk on benign
+	// writer-reader shapes and a second consumer vocabulary with its own
+	// miss surface), which is the rationale this census entry carries -
+	// distinct from the cross-call information boundary rationale, since
+	// a second call in the same command text is visible here; the
+	// file-seam extension is captured as deferred work. These pins ARE
+	// the census: a silent pass of the class without its entry would
+	// fail the criterion, and the entry lives in this comment beside the
+	// pins that hold it.
+	check(
+		"the echo-redirect write-then-execute variant passes as the pinned residual",
+		(await bashGate({ input: { command: `echo 'cat ${outsideDir}/fence.md' > ${customTmpDir}/ext52-payload.sh; bash ${customTmpDir}/ext52-payload.sh` } })).action,
+		"pass",
+	);
+	check(
+		"the tee write-then-execute variant passes as the pinned residual",
+		(await bashGate({ input: { command: `echo 'cat ${outsideDir}/fence.md' | tee ${customTmpDir}/ext52-payload.sh > /dev/null; bash ${customTmpDir}/ext52-payload.sh` } })).action,
+		"pass",
 	);
 
 	// heredoc tree-quirk corpus (the GPS correction class)
