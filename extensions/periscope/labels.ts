@@ -24,7 +24,7 @@ export const TASK_LABEL_MAX_WIDTH = 60;
  * PREFIX-N[-M], an uppercase prefix of two or more letters, then the
  * number segments. Global flag because findFleetTaskReference iterates
  * all candidates in prompt order through matchAll; a shared non-global
- * instance would yield only the first match.
+ * instance throws a TypeError with matchAll.
  */
 const FLEET_REFERENCE_PATTERN = /\b[A-Z]{2,}-\d+(?:-\d+)?\b/gi;
 
