@@ -26,6 +26,17 @@
  * dedup at ask time. Inheritance is dispatch-time: a parent grant
  * after a child spawned reaches it only through the ask channel.
  * Uses JSON mode to capture structured output from subagents.
+ *
+ * Provider routing (EXT-43): the tracked provider-groups.json and the
+ * untracked provider-routing.local.json sidecar declare named groups
+ * mapping agent names to provider/model strings plus the default
+ * group; both load once per session (a /reload re-reads them) into the
+ * session working state the /provider command mutates. The spawn site
+ * resolves the effective model per dispatch through
+ * resolveDispatchRuntime — per-agent override, active group entry,
+ * frontmatter model, parent session default — so a switch applies to
+ * the next dispatch of every agent. Registry nodes carry the routing
+ * origin the periscope display surfaces render.
  */
 
 import { spawn } from "node:child_process";
@@ -41,6 +52,7 @@ import {
 	CONFIG_DIR_NAME,
 	type CustomMessageEntryDraft,
 	type ExtensionAPI,
+	type ExtensionCommandContext,
 	formatReadLineRange,
 	getAgentDir,
 	getMarkdownTheme,
@@ -100,6 +112,20 @@ import {
 	settleBoundExceeded,
 	writeJobsLedger,
 } from "./jobs-ledger.ts";
+import {
+	buildDispatchRoutingInput,
+	buildProviderStatusText,
+	createRoutingSession,
+	loadProviderGroupsConfig,
+	loadProviderRoutingState,
+	matchesAvailableModel,
+	parseProviderCommandArgs,
+	resolveAgentRouting,
+	ROUTING_STATE_FILENAME,
+	type RoutingInput,
+	type RoutingOrigin,
+	type RoutingSession,
+} from "./routing.ts";
 
 const MAX_PARALLEL_TASKS = 8;
 const MAX_CONCURRENCY = 4;
@@ -453,9 +479,17 @@ export function buildChildInheritedRootsEnvValue(parentContext: {
 	});
 }
 
+/**
+ * The per-dispatch runtime inputs one dispatch resolves every agent
+ * against: the parent session's current model and thinking level, plus
+ * the provider routing input (EXT-43) built fresh from the session
+ * working state. Absent routing means routing is inert and the model
+ * resolution runs the legacy path exactly.
+ */
 interface DispatchDefaults {
 	model?: string;
 	thinkingLevel?: ThinkingLevel;
+	routing?: RoutingInput;
 }
 
 /**
@@ -481,24 +515,32 @@ export function resolveDispatchThinkingLevel(
 
 /**
  * Resolve the `--model` / `--thinking` pair a dispatch runs one agent
- * with: the model falls back to the session default when the agent
- * frontmatter pins none, and the thinking level routes through
- * resolveDispatchThinkingLevel's precedence. The registry pickup
- * sites (the single/chain round rosters, the lazy parallel startAgent,
- * the detached startSlot) call this alongside runSingleAgent so a
- * registry node carries its runtime identity from the moment it
- * exists. An unknown agent claims nothing (the empty pair): the
- * dispatch of a name discovery never produced fails before spawning,
- * and a node must not carry a runtime it never ran.
+ * with, plus the routing origin the display surfaces render. The model
+ * routes through resolveAgentRouting's precedence (EXT-43): the
+ * per-agent session override, the active group's entry, the agent
+ * frontmatter `model`, the session default; with no routing input the
+ * resolution is exactly the legacy frontmatter-then-session fallback.
+ * The thinking level routes through resolveDispatchThinkingLevel's
+ * precedence untouched — a group switch changes the model, never the
+ * thinking. The registry pickup sites (the single/chain round rosters,
+ * the lazy parallel startAgent, the detached startSlot) call this
+ * alongside runSingleAgent so a registry node carries its runtime
+ * identity from the moment it exists. An unknown agent claims nothing
+ * (the empty pair): the dispatch of a name discovery never produced
+ * fails before spawning, and a node must not carry a runtime it never
+ * ran.
  */
 export function resolveDispatchRuntime(
 	agent: AgentConfig | undefined,
 	dispatchDefaults: DispatchDefaults,
-): { model?: string; thinkingLevel?: ThinkingLevel } {
+): { model?: string; thinkingLevel?: ThinkingLevel; routingOrigin?: RoutingOrigin; routingGroup?: string } {
 	if (!agent) return {};
+	const routing = resolveAgentRouting(agent, dispatchDefaults.routing, dispatchDefaults.model);
 	return {
-		model: agent.model ?? dispatchDefaults.model,
+		model: routing.model,
 		thinkingLevel: resolveDispatchThinkingLevel(agent, dispatchDefaults),
+		routingOrigin: routing.origin,
+		routingGroup: routing.group,
 	};
 }
 
@@ -1407,7 +1449,15 @@ const JobsParams = Type.Object({
 	),
 });
 
-export default function (pi: ExtensionAPI) {
+/** Optional overrides for the routing sidecar paths (tests and pointed setups). */
+interface SubagentExtensionOptions {
+	/** The tracked groups config path; defaults to provider-groups.json beside this module. */
+	groupsConfigPath?: string;
+	/** The untracked state sidecar path; defaults to provider-routing.local.json beside this module. */
+	routingStatePath?: string;
+}
+
+export default function (pi: ExtensionAPI, options: SubagentExtensionOptions = {}) {
 	const dispatchState = getSharedDispatchState();
 	const dispatchRegistry = dispatchState.registry;
 	const jobs = new Map<string, DetachedJob>();
@@ -1415,6 +1465,101 @@ export default function (pi: ExtensionAPI) {
 	let shuttingDown = false;
 
 	activeJobRegistries.add(jobs);
+
+	// The provider routing session (EXT-43): the tracked groups config and
+	// the untracked state sidecar are the declared starting state, read
+	// once here (a /reload re-reads them); the working state is this
+	// in-memory copy that /provider mutates, read fresh at every dispatch.
+	const moduleDir = path.dirname(fileURLToPath(import.meta.url));
+	const groupsLoaded = loadProviderGroupsConfig(options.groupsConfigPath ?? path.join(moduleDir, "provider-groups.json"));
+	const stateLoaded = loadProviderRoutingState(options.routingStatePath ?? path.join(moduleDir, ROUTING_STATE_FILENAME));
+	const routingSession: RoutingSession = createRoutingSession(groupsLoaded.config, stateLoaded.state);
+	const routingProblems = [...groupsLoaded.problems, ...stateLoaded.problems];
+
+	const applyProviderGroupSwitch = async (group: string, ctx: ExtensionCommandContext): Promise<void> => {
+		const groups = routingSession.config?.groups;
+		if (groups === undefined || !(group in groups)) {
+			if (ctx.hasUI) {
+				const known = groups === undefined ? "no groups config is loaded" : `known groups: ${Object.keys(groups).join(", ")}`;
+				ctx.ui.notify(`provider: group "${group}" is not defined; ${known}`, "error");
+			}
+			return;
+		}
+		routingSession.state.activeGroup = group;
+		const input = await buildDispatchRoutingInput(routingSession, ctx.modelRegistry);
+		if (ctx.hasUI) {
+			const entries = Object.entries(groups[group]);
+			const availableModels = input?.availableModels;
+			const unavailable =
+				availableModels === undefined
+					? []
+					: entries.filter(([, model]) => !matchesAvailableModel(model, availableModels)).map(([agent]) => agent);
+			ctx.ui.notify(
+				unavailable.length === 0
+					? `provider: active group switched to "${group}" (${entries.length} ${entries.length === 1 ? "entry" : "entries"}); the next dispatch of every covered agent runs it`
+					: `provider: active group switched to "${group}"; ${unavailable.length} of ${entries.length} entries do not currently resolve to an available model (${unavailable.join(", ")}) and their dispatches degrade`,
+				unavailable.length === 0 ? "info" : "warning",
+			);
+		}
+	};
+
+	pi.registerCommand("provider", {
+		description: "Show or switch the provider routing group and per-agent model overrides",
+		handler: async (args, ctx) => {
+			const parsed = parseProviderCommandArgs(args ?? "", Object.keys(routingSession.config?.groups ?? {}));
+			if (parsed.kind === "usage") {
+				if (ctx.hasUI) ctx.ui.notify(`provider: ${parsed.reason}`, "info");
+				return;
+			}
+			if (parsed.kind === "status") {
+				const input = await buildDispatchRoutingInput(routingSession, ctx.modelRegistry);
+				const discovery = discoverAgents(ctx.cwd, "both");
+				const text = buildProviderStatusText(
+					discovery.agents,
+					input,
+					ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
+					routingSession.config,
+					routingProblems,
+					routingSession.availabilityProblem,
+				);
+				if (ctx.hasUI) ctx.ui.notify(text, "info");
+				return;
+			}
+			if (parsed.kind === "pick") {
+				const groupNames = Object.keys(routingSession.config?.groups ?? {});
+				if (!ctx.hasUI || groupNames.length === 0) {
+					if (ctx.hasUI) ctx.ui.notify("provider: no groups are defined in the groups config", "warning");
+					return;
+				}
+				const choice = await ctx.ui.select("Provider group:", groupNames);
+				if (choice) await applyProviderGroupSwitch(choice, ctx);
+				return;
+			}
+			if (parsed.kind === "switch") {
+				await applyProviderGroupSwitch(parsed.group, ctx);
+				return;
+			}
+			if (parsed.kind === "set") {
+				routingSession.state.overrides[parsed.agent] = parsed.model;
+				const input = await buildDispatchRoutingInput(routingSession, ctx.modelRegistry);
+				const unavailable = input?.availableModels !== undefined && !matchesAvailableModel(parsed.model, input.availableModels);
+				if (ctx.hasUI) {
+					ctx.ui.notify(
+						unavailable
+							? `provider: override for ${parsed.agent} set to ${parsed.model}; it does not currently resolve to an available model, so its dispatches degrade`
+							: `provider: override for ${parsed.agent} set to ${parsed.model}`,
+						unavailable ? "warning" : "info",
+					);
+				}
+				return;
+			}
+			const had = parsed.agent in routingSession.state.overrides;
+			delete routingSession.state.overrides[parsed.agent];
+			if (ctx.hasUI) {
+				ctx.ui.notify(had ? `provider: override for ${parsed.agent} cleared` : `provider: no override was set for ${parsed.agent}`, "info");
+			}
+		},
+	});
 
 	const killRunningJobs = () => {
 		for (const job of jobs.values()) {
@@ -1858,9 +2003,15 @@ export default function (pi: ExtensionAPI) {
 
 		async execute(_toolCallId, params, signal, onUpdate, ctx) {
 			const agentScope: AgentScope = params.agentScope ?? "user";
+			// The routing input is built per dispatch from the session working
+			// state, so a /provider switch applies to the next dispatch and to
+			// any not-yet-started detached slot (the routing reads live state);
+			// inert routing yields undefined and the legacy resolution.
+			const routingInput = await buildDispatchRoutingInput(routingSession, ctx.modelRegistry);
 			const dispatchDefaults: DispatchDefaults = {
 				model: ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined,
 				thinkingLevel: ctx.thinkingLevel,
+				routing: routingInput,
 			};
 			const parentSessionId = ctx.sessionManager?.getSessionId();
 			const discovery = discoverAgents(ctx.cwd, agentScope);

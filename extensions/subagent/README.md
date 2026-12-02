@@ -9,6 +9,7 @@ Delegate tasks to specialized subagents with isolated context windows.
 - **Parallel streaming**: All parallel tasks stream updates simultaneously
 - **Detached dispatch**: Optional `detach: true` runs any mode in the background and returns job IDs immediately
 - **Jobs tool**: `jobs status` polls detached jobs without blocking; `jobs wait` blocks for final outputs and collects them
+- **Provider routing**: named provider groups mapping agents to models, switchable at runtime with `/provider`; a switch re-routes every covered agent's model on its next dispatch with no restart and no reload (see [Provider Routing](#provider-routing))
 - **Wake on completion**: Finished detached results are delivered the moment a job finishes; an idle session wakes with exactly one turn, and nothing runs while jobs are still in flight
 - **Reload survival**: Detached jobs survive a session reload and a restart-and-resume: a jobs ledger persists them, the reloaded session re-adopts the live ones, and completion notifications still arrive through the reloaded session
 - **Markdown rendering**: Final output rendered with proper formatting (expanded view)
@@ -23,6 +24,8 @@ subagent/
 ├── README.md            # This file
 ├── index.ts             # The extension (entry point)
 ├── agents.ts            # Agent discovery logic
+├── routing.ts           # Provider routing: the groups config and local state loaders, the precedence resolution, and the /provider command's pure surface
+├── provider-groups.json # The tracked provider groups config; the untracked provider-routing.local.json beside it is the machine-local declared starting state (gitignored)
 ├── registry.ts          # Shared dispatch contract: active-dispatch registry (task → round → agent live state), detached-job snapshots, globalThis-converged shared state, shared glyph/duration helpers
 ├── agents/              # Sample agent definitions
 │   ├── scout.md         # Fast recon, returns compressed context
@@ -137,6 +140,59 @@ Detached jobs carry the fleet status glyphs across their surfaces: ⏳ while run
 **Completion detection after a reload**: the reloaded session re-arms a completion watcher when live entries are re-adopted (a globalThis-converged handle holding an unref'd 2s tick plus an `fs.watch` fast path on the session directory, stopped at every shutdown). Two writers produce the settle records it consumes: the dispatching instance's own settle path (same-process reload, whose closures survive) and the child itself. Detached children are provisioned with a completion-file path in `PI_SUBAGENT_COMPLETION_FILE` and a minimal completion-writer extension loaded via `-e`, so a child orphaned by a full process restart writes its own settle record (exit code, stop reason, finish time, its pid and kernel start identity) that survives re-adoption; the identity fields let every reader and kill path verify a recorded pid still names the original child before acting on it. A settle found after a reload wakes the reloaded session with exactly one completion message through the same custom-message path as a live dispatch, and the ledger's collected flag keeps delivery exactly-once across any number of reloads. When the last re-adopted job settles, the watcher stands down until the next re-adoption.
 
 **Periscope display of re-adopted jobs**: the strip, the navigator tree, and the detail pane render re-adopted entries indistinguishably from never-reloaded dispatches on everything the ledger persists: the task preview and its derived label, the mode, the running glyph and per-slot glyphs and durations, and each slot's model and thinking level. The settle transition re-renders them like a live settle (the strip's settled summary line, the tree's ✓/✗ row). The streamed detail a ledger does not persist stays absent until a job settles: activity lines, thinking, usage, and per-slot result text show nothing for a re-adopted running agent, and a re-adopted failed agent's detail line reads `failed` without the per-slot stop reason; the job's completion message and the board deposit carry the outcome. The `t` keybinding's transcript lookup finds no records for a re-adopted running agent (the parent session file has none yet) and renders its empty-note degradation; a settled re-adopted agent keeps the full lookup.
+
+## Provider Routing
+
+Provider routing lets every dispatch resolve its model through named provider groups that can be switched at runtime: when a provider hits its usage limit mid-session, one command moves the whole fleet to another group, with no restart and no `/reload`. Routing changes the model only; the thinking-level resolution described under [Agent Definitions](#agent-definitions) is untouched, so a group switch never changes how an agent's thinking level is chosen.
+
+**Configuration files**: two sidecars live beside the extension, following the cooldown extension's tracked-plus-local precedent. `provider-groups.json` (tracked) declares the groups; `provider-routing.local.json` (untracked, gitignored) is the machine-local declared starting state. Both load once per session (a `/reload` re-reads them) and nothing in the extension writes them: the files are the declared starting state, the session's in-memory copy is the working state, and an in-session switch dies with the session while the next session starts from the files again.
+
+The groups config names each group, maps agent names to `provider/model` strings (the same pattern spelling pi's `--model` flag accepts, including the optional `:thinking` suffix), and picks the starting group with `default`:
+
+```json
+{
+  "default": "zai",
+  "groups": {
+    "zai": {
+      "planner": "zai/glm-5.3",
+      "scout": "zai/glm-5.3-flash"
+    },
+    "opencode-go": {
+      "planner": "opencode-go/model-id",
+      "scout": "opencode-go/model-id-fast"
+    }
+  }
+}
+```
+
+Partial coverage is fine: an agent no group entry covers keeps its frontmatter `model`. The local state file carries the session's declared starting point, the active group and any per-agent overrides:
+
+```json
+{
+  "activeGroup": "zai",
+  "overrides": {
+    "worker": "zai/glm-5.3"
+  }
+}
+```
+
+**Precedence**: the per-agent override, then the active group's entry, then the agent frontmatter `model`, then the dispatching session's default. This layers on top of the agent definitions: a group entry outranks the agent's own frontmatter model pin (a group switch would otherwise be a no-op for any fleet that pins models), and the override is the per-agent escape hatch above the group. An unknown group name in the state, a group entry or override whose model matches no currently available model, and an agent absent from the active group all degrade to the next precedence level; the degradations surface by name in `/provider status`, and dispatches the failures do not touch are unaffected.
+
+**The `/provider` command**:
+
+| Invocation | Behavior |
+|------------|----------|
+| `/provider` or `/provider status` | Active group, per-agent effective models with their routing origin, overrides, and any config problems, over agents from both user and project scope |
+| `/provider <group>` | Switch the active group; applies to the next dispatch of every covered agent |
+| `/provider pick` | Interactive group picker |
+| `/provider <agent> <model>` | Set a per-agent override for one agent |
+| `/provider <agent> reset` | Clear that agent's override |
+
+`status`, `pick`, and `reset` are reserved command words: a reserved word with trailing arguments is a usage error, so `/provider pick glm-5.3` is rejected instead of silently setting an override for an agent named "pick".
+
+**Dispatch boundary**: a switch applies at each dispatch's start and reads the live session state, so the not-yet-started slots of a detached job already running pick the switched group up too: a mid-crisis switch re-routes a long job without waiting for a new dispatch, while slots that already started keep the model they were spawned with (each slot's registry node and child argv resolve together, so the display never names a model the child did not run). The available-model set is snapshotted once per dispatch, so a detached job's later slots validate switched entries against the models available when the dispatch started.
+
+**Periscope display**: the dispatch strip's agent line appends a muted segment naming the active group when an agent's model came from one and `override` when it came from a per-agent override; frontmatter and session origins render nothing, so unchanged agents look exactly as before. The navigator detail pane shows a `routing` field with the origin (`zai (group)`, `override`, `frontmatter`, or `session`).
 
 ## Output Display
 

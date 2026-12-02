@@ -230,7 +230,7 @@ assert.equal(originNode?.routingGroup, "zai", "startRound records the routing gr
 
 const overridePicked = originRegistry.startAgent(
 	originTask.id,
-	1,
+	originRegistry.startRound(originTask.id, [], NOW + 1_000).index,
 	0,
 	{ agent: "scout", routingOrigin: "override" },
 	NOW + 1_000,

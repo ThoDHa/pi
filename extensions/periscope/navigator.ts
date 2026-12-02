@@ -32,6 +32,7 @@ import {
 	formatUsageSummary,
 	isRoundLive,
 } from "../subagent/registry.ts";
+import { formatRoutingOriginDetail } from "../subagent/routing.ts";
 
 /** Locates one agent in the shared dispatch state, so the detail pane can re-read it live on every poll. */
 export interface NavigatorAgentRef {
@@ -56,6 +57,10 @@ export interface NavigatorAgentView {
 	model?: string;
 	/** Compact display token for the level the agent runs at, recorded at spawn; absent on pre-wiring nodes, which render nothing for it. */
 	thinkingLevel?: string;
+	/** Routing origin the agent's model resolved from (EXT-43), recorded at spawn; absent on pre-wiring nodes, which render nothing for it. */
+	routingOrigin?: string;
+	/** Active group name, attached to the routing origin detail for a group origin. */
+	routingGroup?: string;
 	cwd?: string;
 	usage?: DispatchUsageSnapshot;
 	result?: DispatchResultSnapshot;
@@ -111,6 +116,8 @@ function agentView(node: DispatchAgentNode, ref: NavigatorAgentRef, fallbackEnd:
 		thinkingLog: node.thinkingLog ?? [],
 		model: node.model,
 		thinkingLevel: formatThinkingLevel(node.thinkingLevel) || undefined,
+		routingOrigin: node.routingOrigin,
+		routingGroup: node.routingGroup,
 		cwd: node.cwd,
 		usage: node.usage,
 		result: node.result,
@@ -544,6 +551,8 @@ export function resolveDetailModel(row: NavigatorRow | null | undefined, tasks: 
 		if (agent.step !== undefined) fields.push({ label: "step", value: String(agent.step) });
 		if (agent.model) fields.push({ label: "model", value: agent.model });
 		if (agent.thinkingLevel) fields.push({ label: "thinking", value: agent.thinkingLevel });
+		const routing = formatRoutingOriginDetail(agent.routingOrigin, agent.routingGroup);
+		if (routing) fields.push({ label: "routing", value: routing });
 		if (agent.cwd) fields.push({ label: "cwd", value: agent.cwd });
 		if (agent.usage?.contextTokens) fields.push({ label: "tokens", value: formatTokenCount(agent.usage.contextTokens) });
 		const errorMessage = agent.result?.errorMessage;

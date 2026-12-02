@@ -37,9 +37,20 @@
  * - the availability matcher and the available-model set builder
  *   (provider/id and bare id forms, the optional :thinking suffix
  *   stripped before matching).
- * - the /provider command argument grammar.
+ * - the /provider command argument grammar, including the reserved
+ *   command words rejecting trailing arguments.
  * - the origin display tokens (the strip's dense segment and the
  *   navigator's detail field value).
+ * - the /provider status text builder (parameter-only: active group,
+ *   declared default, overrides, loader and availability problems,
+ *   per-agent origins, coverage marks, undiscovered group entries).
+ * - the /provider command handler over the extension factory on
+ *   pointed sidecar paths: switch applies with its notify, unknown
+ *   group rejected, set/reset round-trip, usage and pick surfaces,
+ *   loader and availability problems surfaced then cleared, and the
+ *   flow smoke: a switch then a real dispatch through the harness
+ *   re-routes the next dispatch to the switched group's model, read
+ *   off the registry node the spawn site records.
  * - the seam, end to end over the stubbed module graph: dispatchDefaults
  *   carries the routing input, resolveDispatchRuntime returns the routed
  *   model with its origin, EXT-36's thinking resolution is untouched
@@ -61,6 +72,12 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
+
+// The flow smoke's dispatch re-invokes this file as its child (the
+// spawn site resolves process.argv[1]); the child role exits here,
+// before any hooks or fixtures, instead of recursively re-running the
+// suite.
+if (process.argv[2] === "--mode" && process.argv[3] === "json") process.exit(0);
 
 let failed = 0;
 let skipped = 0;
@@ -166,6 +183,7 @@ register(`data:text/javascript;base64,${Buffer.from(hooksSource, "utf-8").toStri
 const routing = await import("../extensions/subagent/routing.ts");
 const registry = await import("../extensions/subagent/registry.ts");
 const subagent = await import("../extensions/subagent/index.ts");
+const piCore = await import("stub:@earendil-works/pi-coding-agent");
 
 const WORKTREE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const GROUPS_CONFIG_PATH = path.join(WORKTREE_ROOT, "extensions", "subagent", "provider-groups.json");
@@ -411,6 +429,7 @@ const precedenceCases = [
 		"glm-5.3",
 		"frontmatter",
 		undefined,
+		{ name: "advisor" },
 	],
 	[
 		"an agent absent from the active group and the frontmatter falls to the session default",
@@ -418,11 +437,13 @@ const precedenceCases = [
 		"session/model",
 		"session",
 		undefined,
+		{ name: "advisor" },
 	],
 ];
-for (const [label, state, expectedModel, expectedOrigin, expectedGroup] of precedenceCases) {
+for (const [label, state, expectedModel, expectedOrigin, expectedGroup, agentOverrides] of precedenceCases) {
 	check(`resolveAgentRouting: ${label}`, () => {
-		const agent = expectedOrigin === "session" ? makeAgent({ model: undefined }) : makeAgent();
+		const agent =
+			expectedOrigin === "session" ? makeAgent({ ...agentOverrides, model: undefined }) : makeAgent(agentOverrides ?? {});
 		const resolved = routing.resolveAgentRouting(agent, { config: groupConfig, state }, "session/model");
 		if (resolved.model !== expectedModel) throw new Error(`expected model ${expectedModel}, got ${resolved.model}`);
 		if (resolved.origin !== expectedOrigin) throw new Error(`expected origin ${expectedOrigin}, got ${resolved.origin}`);
@@ -547,6 +568,13 @@ for (const [label, pattern, expected] of matcherCases) {
 
 // --- the /provider command argument grammar ---
 
+// The defined group names ride every call, exactly as the command
+// handler passes them from the loaded config: the grammar is decidable
+// only with that context (a lone token is a switch when it names a
+// group, a usage error when it names an agent without its model or
+// reset verb).
+const KNOWN_GROUPS = ["zai", "flash"];
+
 const commandCases = [
 	["the empty string parses to status", "", { kind: "status" }],
 	["status parses to status", "status", { kind: "status" }],
@@ -559,7 +587,7 @@ const commandCases = [
 ];
 for (const [label, raw, expected] of commandCases) {
 	check(`parseProviderCommandArgs: ${label}`, () => {
-		const parsed = routing.parseProviderCommandArgs(raw);
+		const parsed = routing.parseProviderCommandArgs(raw, KNOWN_GROUPS);
 		const actual = { ...parsed };
 		const expectedCopy = { ...expected };
 		if (actual.kind !== expectedCopy.kind) throw new Error(`expected kind ${expectedCopy.kind}, got ${actual.kind}`);
@@ -574,10 +602,12 @@ const commandUsageCases = [
 	["a lone agent token names the missing model or reset", "advisor"],
 	["reset with extra tokens is a usage error", "advisor reset extra"],
 	["reset with no agent is a usage error", "reset"],
+	["pick with a trailing token is a usage error", "pick glm-5.3"],
+	["status with trailing tokens is a usage error", "status junk"],
 ];
 for (const [label, raw] of commandUsageCases) {
 	check(`parseProviderCommandArgs: ${label}`, () => {
-		const parsed = routing.parseProviderCommandArgs(raw);
+		const parsed = routing.parseProviderCommandArgs(raw, KNOWN_GROUPS);
 		if (parsed.kind !== "usage") throw new Error(`expected a usage result, got ${JSON.stringify(parsed)}`);
 		if (typeof parsed.reason !== "string" || parsed.reason === "") throw new Error("expected a named reason");
 	});
@@ -601,6 +631,64 @@ check("formatRoutingOriginDetail: the navigator field carries the origin word an
 	if (routing.formatRoutingOriginDetail("frontmatter", undefined) !== "frontmatter") throw new Error("expected frontmatter");
 	if (routing.formatRoutingOriginDetail("session", undefined) !== "session") throw new Error("expected session");
 	if (routing.formatRoutingOriginDetail(undefined, undefined) !== "") throw new Error("expected an empty detail for a pre-wiring node");
+});
+
+// --- the /provider status text builder (parameter-only) ---
+
+check("buildProviderStatusText renders the active group, the declared default, and the overrides", () => {
+	const text = routing.buildProviderStatusText(
+		[],
+		{ config: groupConfig, state: { activeGroup: "flash", overrides: { planner: "zai/glm-5.3" } } },
+		"session/model",
+		groupConfig,
+		[],
+	);
+	const lines = text.split("\n");
+	if (!lines.includes("active group: flash")) throw new Error(`expected the active group line, got:\n${text}`);
+	if (!lines.includes("declared default: zai")) throw new Error(`expected the declared default line, got:\n${text}`);
+	if (!lines.includes("overrides: planner -> zai/glm-5.3")) throw new Error(`expected the overrides line, got:\n${text}`);
+	if (lines.some((line) => line.startsWith("problem:"))) throw new Error(`expected no problem lines, got:\n${text}`);
+});
+
+check("buildProviderStatusText falls back to the config default and names loader and availability problems", () => {
+	const text = routing.buildProviderStatusText(
+		[],
+		{ config: groupConfig, state: { overrides: {} } },
+		undefined,
+		groupConfig,
+		["provider groups config: fixture problem"],
+		"the model registry availability check failed (offline)",
+	);
+	const lines = text.split("\n");
+	if (!lines.includes("active group: zai")) throw new Error(`expected the config default as the active group, got:\n${text}`);
+	if (lines.includes("declared default: zai")) throw new Error(`the declared default line must not repeat the active group, got:\n${text}`);
+	if (!lines.includes("problem: provider groups config: fixture problem")) throw new Error(`expected the loader problem line, got:\n${text}`);
+	if (!lines.includes("problem: the model registry availability check failed (offline)")) {
+		throw new Error(`expected the availability problem line, got:\n${text}`);
+	}
+});
+
+check("buildProviderStatusText renders per-agent origins, coverage marks, and undiscovered entries", () => {
+	const text = routing.buildProviderStatusText(
+		[makeAgent(), makeAgent({ name: "advisor" })],
+		{ config: groupConfig, state: { activeGroup: "zai", overrides: {} }, availableModels: available },
+		"session/model",
+		groupConfig,
+		[],
+	);
+	const lines = text.split("\n");
+	if (!lines.includes("planner: zai/glm-5.3 (group)")) throw new Error(`expected the covered planner line, got:\n${text}`);
+	if (!lines.some((line) => line.startsWith("advisor: glm-5.3 (frontmatter)") && line.includes('not covered by group "zai"'))) {
+		throw new Error(`expected the uncovered advisor line, got:\n${text}`);
+	}
+	if (!lines.includes("group entries for undiscovered agents: scout")) throw new Error(`expected the undiscovered line, got:\n${text}`);
+});
+
+check("buildProviderStatusText renders no routing as an inert status", () => {
+	const text = routing.buildProviderStatusText([makeAgent({ model: undefined })], undefined, undefined, undefined, []);
+	if (text !== "active group: (none)\nplanner: (none) (none) [no model source]") {
+		throw new Error(`expected the inert status text, got:\n${text}`);
+	}
 });
 
 // --- the seam: routing threads through resolveDispatchRuntime ---
@@ -671,14 +759,30 @@ check("resolveDispatchThinkingLevel is textually untouched by the routing change
 
 // --- the routing input builder: registry use gated on activation, failure degrades ---
 
-checkAsync("buildDispatchRoutingInput returns undefined when routing is inert", async () => {
-	const inert = await subagent.buildDispatchRoutingInput({ config: undefined, state: { overrides: {} } }, undefined);
+await checkAsync("buildDispatchRoutingInput returns undefined when routing is inert", async () => {
+	const inert = await routing.buildDispatchRoutingInput({ config: undefined, state: { overrides: {} } }, undefined);
 	if (inert !== undefined) throw new Error(`expected undefined for an inert session, got ${JSON.stringify(inert)}`);
-	const emptyConfig = await subagent.buildDispatchRoutingInput({ config: { groups: {} }, state: { overrides: {} } }, undefined);
+	const emptyConfig = await routing.buildDispatchRoutingInput({ config: { groups: {} }, state: { overrides: {} } }, undefined);
 	if (emptyConfig !== undefined) throw new Error(`expected undefined for a groups-less config, got ${JSON.stringify(emptyConfig)}`);
 });
 
-checkAsync(
+await checkAsync("buildDispatchRoutingInput activates for a declared activeGroup alone", async () => {
+	const input = await routing.buildDispatchRoutingInput(
+		{ config: undefined, state: { activeGroup: "zai", overrides: {} } },
+		undefined,
+	);
+	if (input === undefined) throw new Error("expected an input for a declared active group with nothing else");
+	if (input.state?.activeGroup !== "zai") throw new Error("expected the declared group on the input");
+	const resolved = routing.resolveAgentRouting(makeAgent(), input, undefined);
+	if (resolved.model !== "glm-5.3" || resolved.origin !== "frontmatter") {
+		throw new Error(`expected the frontmatter degradation, got ${resolved.model}/${resolved.origin}`);
+	}
+	if (resolved.problems.length !== 1 || !resolved.problems[0].includes("no groups config")) {
+		throw new Error(`expected the no-config problem, got ${resolved.problems.join("; ")}`);
+	}
+});
+
+await checkAsync(
 	"buildDispatchRoutingInput consults the registry only when routing can activate and carries both id forms",
 	async () => {
 		let calls = 0;
@@ -691,7 +795,7 @@ checkAsync(
 				];
 			},
 		};
-		const input = await subagent.buildDispatchRoutingInput(
+		const input = await routing.buildDispatchRoutingInput(
 			{ config: groupConfig, state: { activeGroup: "zai", overrides: {} } },
 			registryStub,
 		);
@@ -704,10 +808,10 @@ checkAsync(
 	},
 );
 
-checkAsync(
+await checkAsync(
 	"buildDispatchRoutingInput activates for session overrides alone and names a problem when the registry fails",
 	async () => {
-		const input = await subagent.buildDispatchRoutingInput({ config: undefined, state: { overrides: { planner: "zai/glm-5.3" } } }, undefined);
+		const input = await routing.buildDispatchRoutingInput({ config: undefined, state: { overrides: { planner: "zai/glm-5.3" } } }, undefined);
 		if (input === undefined) throw new Error("expected an input for an override-only session");
 		if (input.availableModels !== undefined) throw new Error("expected no availability set without a registry");
 		const session = { config: groupConfig, state: { activeGroup: "zai", overrides: {} } };
@@ -716,11 +820,20 @@ checkAsync(
 				throw new Error("auth broker unavailable");
 			},
 		};
-		const degraded = await subagent.buildDispatchRoutingInput(session, failing);
+		const degraded = await routing.buildDispatchRoutingInput(session, failing);
 		if (degraded === undefined) throw new Error("expected a degraded input, not none");
 		if (degraded.availableModels !== undefined) throw new Error("expected no availability set after the failure");
 		if (typeof session.availabilityProblem !== "string" || session.availabilityProblem === "") {
 			throw new Error("expected a named availability problem on the session for /provider status");
+		}
+		const recovered = await routing.buildDispatchRoutingInput(session, {
+			async getAvailable() {
+				return [{ provider: "zai", id: "glm-5.3" }];
+			},
+		});
+		if (recovered?.availableModels === undefined) throw new Error("expected the availability set after recovery");
+		if (session.availabilityProblem !== undefined) {
+			throw new Error(`the stale availability problem survived a successful fetch: ${session.availabilityProblem}`);
 		}
 	},
 );
@@ -774,6 +887,248 @@ check("runSingleAgent still consumes the resolveDispatchRuntime resolution verba
 	const indexSource = fs.readFileSync(path.join(WORKTREE_ROOT, "extensions", "subagent", "index.ts"), "utf8");
 	if (!indexSource.includes("resolveDispatchRuntime(agent, dispatchDefaults)")) {
 		throw new Error("runSingleAgent no longer routes its spawn runtime through resolveDispatchRuntime");
+	}
+});
+
+// --- the /provider command handler over the extension factory, and the flow smoke ---
+
+function makeProviderStubPi() {
+	const commands = {};
+	const tools = {};
+	const stubPi = {
+		on() {},
+		registerTool(tool) {
+			tools[tool.name] = tool;
+		},
+		registerCommand(name, command) {
+			commands[name] = command;
+		},
+		sendMessage() {},
+	};
+	return { stubPi, commands, tools };
+}
+
+const HANDLER_GROUPS = {
+	default: "zai",
+	groups: {
+		zai: { planner: "zai/glm-5.3", scout: "zai/glm-5.3-flash" },
+		flash: { planner: "zai/glm-5.3-flash", scout: "zai/glm-5.3-flash" },
+	},
+};
+
+const HANDLER_MODELS = [
+	{ provider: "zai", id: "glm-5.3" },
+	{ provider: "zai", id: "glm-5.3-flash" },
+];
+
+function makeProviderAgentFixture(dir) {
+	fs.mkdirSync(path.join(dir, "agents"), { recursive: true });
+	fs.writeFileSync(path.join(dir, "agents", "planner.md"), "---\nname: planner\ndescription: fixture planner\n---\n", "utf8");
+	fs.writeFileSync(path.join(dir, "agents", "scout.md"), "---\nname: scout\ndescription: fixture scout\nmodel: legacy/frontmatter\n---\n", "utf8");
+}
+
+function makeProviderCtx(dir, notifies, models = HANDLER_MODELS) {
+	return {
+		cwd: dir,
+		hasUI: true,
+		isProjectTrusted: () => true,
+		model: { provider: "zai", id: "session-model" },
+		thinkingLevel: "high",
+		ui: {
+			notify: (text, level) => notifies.push({ text, level }),
+			select: async () => "flash",
+		},
+		modelRegistry: {
+			async getAvailable() {
+				if (models === null) throw new Error("registry unavailable");
+				return models;
+			},
+		},
+	};
+}
+
+function loadRoutedFactory(dir, groupsContent, stateContent) {
+	const groupsPath = path.join(dir, "groups.json");
+	if (groupsContent !== undefined) fs.writeFileSync(groupsPath, JSON.stringify(groupsContent));
+	const statePath = path.join(dir, "state.json");
+	if (stateContent !== undefined) fs.writeFileSync(statePath, JSON.stringify(stateContent));
+	const factory = makeProviderStubPi();
+	subagent.default(factory.stubPi, { groupsConfigPath: groupsPath, routingStatePath: statePath });
+	return factory;
+}
+
+await checkAsync("the provider handler switch applies to session state and the status reflects it", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "provider-handler-"));
+	try {
+		piCore.setAgentDir(dir);
+		makeProviderAgentFixture(dir);
+		const factory = loadRoutedFactory(dir, HANDLER_GROUPS);
+		const notifies = [];
+		const ctx = makeProviderCtx(dir, notifies);
+		await factory.commands.provider.handler("flash", ctx);
+		if (notifies.length !== 1) throw new Error(`expected one notify, got ${JSON.stringify(notifies)}`);
+		if (!notifies[0].text.includes('active group switched to "flash"')) throw new Error(`unexpected switch notify: ${notifies[0].text}`);
+		if (notifies[0].level !== "info") throw new Error(`expected an info notify, got ${notifies[0].level}`);
+		notifies.length = 0;
+		await factory.commands.provider.handler("", ctx);
+		const status = notifies[0]?.text ?? "";
+		if (!status.includes("active group: flash")) throw new Error(`the status does not carry the switched group:\n${status}`);
+		if (!status.includes("declared default: zai")) throw new Error(`the status does not carry the declared default:\n${status}`);
+		if (!status.includes("planner: zai/glm-5.3-flash (group)")) throw new Error(`the status does not carry the routed model:\n${status}`);
+		if (!status.includes("scout: zai/glm-5.3-flash (group)")) throw new Error(`the group entry did not outrank the frontmatter pin:\n${status}`);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+await checkAsync("the provider handler rejects an unknown group and leaves the state untouched", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "provider-handler-"));
+	try {
+		piCore.setAgentDir(dir);
+		makeProviderAgentFixture(dir);
+		const factory = loadRoutedFactory(dir, HANDLER_GROUPS);
+		const notifies = [];
+		await factory.commands.provider.handler("gone", makeProviderCtx(dir, notifies));
+		if (notifies.length !== 1) throw new Error(`expected one notify, got ${JSON.stringify(notifies)}`);
+		if (!notifies[0].text.includes('"gone" is not a defined group')) throw new Error(`unexpected reject notify: ${notifies[0].text}`);
+		if (notifies[0].level !== "info") throw new Error(`expected an info usage notify, got ${notifies[0].level}`);
+		notifies.length = 0;
+		await factory.commands.provider.handler("", makeProviderCtx(dir, notifies));
+		if (!notifies[0].text.includes("active group: zai")) throw new Error(`the rejected switch changed the state:\n${notifies[0].text}`);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+await checkAsync("the provider handler set and reset round-trip an override", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "provider-handler-"));
+	try {
+		piCore.setAgentDir(dir);
+		makeProviderAgentFixture(dir);
+		const factory = loadRoutedFactory(dir, HANDLER_GROUPS);
+		const notifies = [];
+		const ctx = makeProviderCtx(dir, notifies);
+		await factory.commands.provider.handler("planner zai/glm-5.3:high", ctx);
+		if (!notifies.some((entry) => entry.text.includes("override for planner set to zai/glm-5.3:high"))) {
+			throw new Error(`the set notify is missing: ${JSON.stringify(notifies)}`);
+		}
+		notifies.length = 0;
+		await factory.commands.provider.handler("", ctx);
+		const status = notifies[0]?.text ?? "";
+		if (!status.includes("overrides: planner -> zai/glm-5.3:high")) throw new Error(`the status does not carry the override:\n${status}`);
+		if (!status.includes("planner: zai/glm-5.3:high (override)")) throw new Error(`the status does not carry the override origin:\n${status}`);
+		notifies.length = 0;
+		await factory.commands.provider.handler("planner reset", ctx);
+		if (!notifies.some((entry) => entry.text.includes("override for planner cleared"))) {
+			throw new Error(`the reset notify is missing: ${JSON.stringify(notifies)}`);
+		}
+		notifies.length = 0;
+		await factory.commands.provider.handler("planner reset", ctx);
+		if (!notifies.some((entry) => entry.text.includes("no override was set for planner"))) {
+			throw new Error(`the empty-reset notify is missing: ${JSON.stringify(notifies)}`);
+		}
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+await checkAsync("the provider handler usage and pick surfaces notify through the ui", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "provider-handler-"));
+	try {
+		piCore.setAgentDir(dir);
+		makeProviderAgentFixture(dir);
+		const factory = loadRoutedFactory(dir, HANDLER_GROUPS);
+		const notifies = [];
+		const ctx = makeProviderCtx(dir, notifies);
+		await factory.commands.provider.handler("bogus", ctx);
+		if (!notifies[0]?.text.includes("not a defined group")) throw new Error(`unexpected usage notify: ${JSON.stringify(notifies)}`);
+		if (notifies[0].level !== "info") throw new Error(`expected an info usage notify, got ${notifies[0].level}`);
+		notifies.length = 0;
+		await factory.commands.provider.handler("pick", ctx);
+		if (!notifies.some((entry) => entry.text.includes('switched to "flash"'))) {
+			throw new Error(`the pick dialog did not switch: ${JSON.stringify(notifies)}`);
+		}
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+await checkAsync("the provider handler status surfaces config loader problems", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "provider-handler-"));
+	try {
+		piCore.setAgentDir(dir);
+		const factory = loadRoutedFactory(dir, { default: "gone", groups: { zai: { planner: "zai/glm-5.3" } } });
+		const notifies = [];
+		await factory.commands.provider.handler("", makeProviderCtx(dir, notifies));
+		const status = notifies[0]?.text ?? "";
+		if (!status.includes("active group: (none)")) throw new Error(`expected an inert status, got:\n${status}`);
+		if (!status.includes("problem: provider groups config:")) throw new Error(`the loader problem is missing:\n${status}`);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+await checkAsync("the provider handler status surfaces a registry failure and clears it on recovery", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "provider-handler-"));
+	try {
+		piCore.setAgentDir(dir);
+		makeProviderAgentFixture(dir);
+		const factory = loadRoutedFactory(dir, HANDLER_GROUPS);
+		const notifies = [];
+		await factory.commands.provider.handler("flash", makeProviderCtx(dir, notifies, null));
+		notifies.length = 0;
+		await factory.commands.provider.handler("", makeProviderCtx(dir, notifies, null));
+		const status = notifies[0]?.text ?? "";
+		if (!status.includes("the model registry availability check failed")) throw new Error(`the availability problem is missing:\n${status}`);
+		notifies.length = 0;
+		await factory.commands.provider.handler("", makeProviderCtx(dir, notifies, HANDLER_MODELS));
+		const recovered = notifies[0]?.text ?? "";
+		if (recovered.includes("availability check failed")) throw new Error(`the stale availability problem survived recovery:\n${recovered}`);
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+await checkAsync("the flow smoke: a /provider switch re-routes the next dispatch through the harness", async () => {
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), "provider-smoke-"));
+	try {
+		piCore.setAgentDir(dir);
+		fs.mkdirSync(path.join(dir, "agents"), { recursive: true });
+		fs.writeFileSync(
+			path.join(dir, "agents", "smoke-agent.md"),
+			"---\nname: smoke-agent\ndescription: smoke fixture\nmodel: legacy/pre-routing\n---\n",
+			"utf8",
+		);
+		const smokeGroups = {
+			default: "zai",
+			groups: { zai: { "smoke-agent": "zai/glm-5.3" }, flash: { "smoke-agent": "zai/glm-5.3-flash" } },
+		};
+		const factory = loadRoutedFactory(dir, smokeGroups);
+		const notifies = [];
+		const ctx = makeProviderCtx(dir, notifies);
+		await factory.commands.provider.handler("flash", ctx);
+		if (!notifies.some((entry) => entry.text.includes('switched to "flash"'))) throw new Error("the switch notify is missing");
+		await factory.tools.subagent.execute(
+			"smoke-call",
+			{ agent: "smoke-agent", task: "provider flow smoke dispatch" },
+			undefined,
+			undefined,
+			ctx,
+		);
+		const task = registry
+			.getSharedDispatchState()
+			.registry.tasks()
+			.find((candidate) => candidate.prompt === "provider flow smoke dispatch");
+		const node = task?.rounds[0]?.agents[0];
+		if (!node) throw new Error("the smoke dispatch recorded no registry node");
+		if (node.model !== "zai/glm-5.3-flash") {
+			throw new Error(`expected the switched group's model on the next dispatch, got ${node.model}`);
+		}
+		if (node.routingOrigin !== "group" || node.routingGroup !== "flash") {
+			throw new Error(`expected the group origin flash, got ${node.routingOrigin}/${node.routingGroup}`);
+		}
+	} finally {
+		fs.rmSync(dir, { recursive: true, force: true });
 	}
 });
 
