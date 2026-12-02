@@ -32,8 +32,8 @@
  * unless its own launch env carries FENCE_DISABLE. In-scope verdicts pass through untouched and
  * prompt nothing. An out-of-scope verdict in a UI session (ctx.hasUI)
  * asks via ctx.ui.select with the three choices FENCE_ASK_CHOICES
- * (["Yes", "Yes, always", "No"], the permission-gate precedent
- * extended): plain Yes passes; "Yes, always" passes AND persists the
+ * (["Yes", "Yes, always", "No"], the shape the retired permission-gate
+ * select carried, kept through the consolidation): plain Yes passes; "Yes, always" passes AND persists the
  * grant into the machine-local overlay (mergeIntoLocalOverlay, so the
  * next session's fresh loader admits the directory without a new
  * ask); any other answer blocks with a reason naming the tool, the
@@ -105,8 +105,9 @@
  * a plain heredoc body names no operand, while an interpolating body
  * still asks (its expansion runs). The bail class is parse health: an
  * ERROR-bearing parse asks. Sed's script positional and expression-
- * flag values are structurally skipped (the pattern-first adaptation
- * of permission-gate's PATTERN_FIRST_COMMANDS, scoped to sed), which
+ * flag values are structurally skipped (the EXT-34 closure, the
+ * pattern-first adaptation whose first home was the retired
+ * permission-gate's PATTERN_FIRST_COMMANDS, scoped to sed), which
  * closes the EXT-34 false-positive class: a sed range is an argument,
  * not a garbage absolute path, while real file operands after the
  * script keep gating. The bash decision is async at the handler seam
@@ -196,6 +197,43 @@
  * su's long --command form is gated (it joins the payload-flag
  * detection).
  *
+ * The bash gate is the CONSOLIDATED gate (EXT-52-2): the retired
+ * permission-gate extension's danger patterns port onto the same
+ * tree-sitter walk and decideBashToolCall composes one ask per call, so
+ * the second extension, its lexical walker, and its suite are gone. The
+ * danger branch sits after cdAsk and before the operand loop: the walk
+ * accumulates the trigger classes (a recursive rm under any flag order
+ * or cluster, closing the retired gate's regex gap; a sudo command
+ * identity with directory prefixes stripped and one look-through level
+ * into the wrapper set so env/time/xargs/exec-prefixed spellings keep
+ * asking; a chmod or chown mode-or-owner positional carrying 777, so a
+ * filename carrying 777 stops tripping), and data positions stay
+ * mention-lenient per the 2026-11-29 23:50 directive. Executor
+ * payloads, seam-active stdin-script text, and seam-feed argument text
+ * re-parse recursively for danger under a bounded depth, asking past
+ * the bound, consuming the published seamFeeds rather than re-running
+ * the seam analysis; the nested posture keeps the retired gate's
+ * executor-payload recall (danger words in nested text trip as words).
+ * The confined-rm exemption ports with its doctrine (only fully parsed
+ * shapes earn leniency: every redirect form, comments, loops,
+ * substitutions, executors, and interpositions refuse; every command
+ * node must be a plain recursive rm with absolute, unquoted,
+ * /tmp-confined operands), with one pinned leniency: grouping and
+ * subshell shapes now parse. One composed ask carries the danger class
+ * and the scope evidence together with the escaping candidate
+ * preserved; headless, the capability-class split governs: the
+ * recursive-remove class with a scope candidate forwards through the
+ * fence-ask channel and applies on approval (same-user write power is
+ * already destruction-equivalent over user-writable files, so the
+ * channel adds no capability class beyond what the disclaimed honor
+ * site concedes), while the superuser and mode-777 classes create new
+ * capability classes (host privilege, setuid footholds) and block
+ * headless even with a candidate present; an in-scope danger ask blocks
+ * fail-closed with the interactive remedy; a danger word behind the
+ * substitution, bail, or envVector floor names its class in that
+ * floor's reason. FENCE_DISABLE is the single off-switch for both
+ * policies and every posture surface names both.
+ *
  * Residuals stated, not claimed away. Shell state the parse cannot
  * see stays open in the over-ask-safe direction: trap and alias
  * bodies and quoted-literal stdin scripts carrying dollar indirection
@@ -218,6 +256,28 @@
  * or PATH-resolved) is not treated as a file operand: binary lookup is
  * outside the model, as it already is for every ungated bare command
  * name.
+ *
+ * The consolidated gate's own residuals (EXT-52-2): the
+ * write-then-execute choreography passes as the pinned residual - an
+ * echo or tee payload written into an in-scope tmp file (truncate,
+ * append, or tee -a spellings, all pinned) and executed by a later
+ * statement in the same command text is fully visible in one parse and
+ * is declined on analysis cost (a write-then-read dataflow seam would
+ * over-ask benign writer-reader shapes and add a second consumer
+ * vocabulary); the cross-call variant stays invisible behind the one
+ * call at a time boundary. The sed script write and read targets stay
+ * the documented pre-existing EXT-34 residual (the script argument is
+ * not shell-executed and not path-extracted; modeling the targets is
+ * the deferred per-command sub-language analysis). The seam consumer
+ * set stays a modeled-shape list (the shells, su, ssh, eval, the
+ * interpreters, a redirect-only exec, and the argv builders xargs,
+ * parallel, and xe): an unknown identity outside the set that executes
+ * stdin stays ungated, the accepted fail-closed corner, and no closure
+ * beyond the modeled set is claimed. The raw-dollar backstop covers
+ * the heredoc-body and here-string postures only; the pipe-fed posture
+ * has none, so a dollar-bearing word rides the data exemption toward a
+ * consumer unless its literal form is path-like (the pass spelling is
+ * pinned).
  *
  * The grammar's bytes are pinned and sealed: the vendored parser
  * artifacts hash-verify before any vendored byte loads
@@ -357,7 +417,7 @@ import {
 } from "./fence-ask/ask-wire.ts";
 import type { AskCandidateForm } from "./fence-ask/ask-wire.ts";
 import { appliedSelfGrants, applyGrantToSelf, recordParentGrant } from "./fence-ask/grant-ledger.ts";
-import { runBashScan } from "./fence-ast/bash-scan.ts";
+import { runBashScan, DANGER_CLASS_RECURSIVE_REMOVE } from "./fence-ast/bash-scan.ts";
 import type { BashScanResult } from "./fence-ast/bash-scan.ts";
 import { GRAMMAR_ARTIFACT_FILES, GRAMMAR_DIGEST_PINS } from "./fence-ast/grammar-pins.ts";
 import { childProvisioningFromEnv, forwardOutOfScopeAsk } from "./fence-ask/ask-channel.ts";
@@ -389,10 +449,14 @@ export const FENCE_LOCAL_CONFIG_FILE = "workspace-fence.local.json";
  * import graph stays intact (module-level consumers such as the
  * subagent extension keep resolving their imports, unlike a
  * source-level rename or stub which fails extension load), and unset
- * or empty arms the gate unchanged. The posture is a floor, not a
- * default: /fence on cannot override a launch with FENCE_DISABLE set,
- * while the in-session /fence toggle covers the intervals a launch
- * flag cannot reach.
+ * or empty arms the gate unchanged. At consolidation (EXT-52-2) the
+ * switch is the single off-switch for BOTH policies: the scope gate and
+ * the bash danger pass disarm together, and every posture surface names
+ * both, so a manual launch with the variable set sees the semantic
+ * change on the switch itself and not only in the docs. The posture is
+ * a floor, not a default: /fence on cannot override a launch with
+ * FENCE_DISABLE set, while the in-session /fence toggle covers the
+ * intervals a launch flag cannot reach.
  */
 export const FENCE_DISABLE_ENV = "FENCE_DISABLE";
 
@@ -1465,8 +1529,9 @@ const HEADLESS_REMEDY =
 	"; this session has no interactive UI, so the call fails closed; run pi interactively to approve it";
 
 /**
- * The ctx.ui.select title for an out-of-scope call (permission-gate
- * shape). The operand is quoted so typo artifacts like a trailing
+ * The ctx.ui.select title for an out-of-scope call (the select shape
+ * the retired permission-gate carried). The operand is quoted so typo
+ * artifacts like a trailing
  * colon read as part of the path, never as sentence punctuation.
  */
 function scopeAskTitle(toolName: string, verdict: ScopeVerdict): string {
@@ -1541,12 +1606,6 @@ export function decidePathToolCall(call: PathGateCall): PathGateDecision {
 	return assembleGateDecision(call.toolName, verdict, call.hasUI, call.approved);
 }
 
-/**
- * The tools this extension gates with the bash scope pass: the bash
- * tool's `command` input is scanned lexically (recall-limited; the
- * header states the bypass residual) and every extracted path-like
- * operand resolves through the same verdict core as the path tools.
- */
 export const GATED_BASH_TOOLS: ReadonlySet<string> = new Set(["bash"]);
 
 /** The bash scope pass's extraction stage for one command, as pure data. */
@@ -1596,7 +1655,7 @@ export type { BashScanResult };
  */
 export async function scanBashCommand(command: string): Promise<BashScanResult> {
 	if (typeof command !== "string") {
-		return { substitution: false, executor: false, bail: true, envVector: null, envVectorPosture: undefined, cdAsk: null, operands: [], operandPositions: {}, substitutionKinds: [], boundedSubstitutions: [], interposed: null };
+		return { substitution: false, executor: false, bail: true, envVector: null, envVectorPosture: undefined, cdAsk: null, operands: [], operandPositions: {}, substitutionKinds: [], boundedSubstitutions: [], interposed: null, dangerClasses: [], dangerExempt: false };
 	}
 	return runBashScan(command);
 }
@@ -1700,6 +1759,55 @@ export interface BashGateCall {
 }
 
 /**
+ * The scope ask the danger branch composes into its decision: the
+ * first asking verdict over the bounded-substitution sites' inner
+ * operands and then the outer operands, the identical walk the plain
+ * decision path runs, so the composed ask and the ungated path can
+ * never diverge on which operand asks first or on the escaping
+ * candidate the grant ledger keys from.
+ */
+function firstBashScopeAsk(
+	scan: BashScanResult,
+	call: BashGateCall,
+	home: string,
+	seal: SealState,
+): ScopeVerdict | null {
+	const operandPositions = scan.operandPositions ?? {};
+	for (const site of scan.boundedSubstitutions ?? []) {
+		const sitePositions = site.operandPositions ?? {};
+		for (const operand of site.operands) {
+			const innerVerdict = bashOperandVerdict(
+				operand,
+				call.sessionCwd,
+				call.allowedRoots,
+				home,
+				seal,
+				sitePositions[operand] ?? "a command argument",
+			);
+			if (innerVerdict.scope === "ask") return innerVerdict;
+		}
+	}
+	for (const operand of scan.operands) {
+		const verdict = bashOperandVerdict(
+			operand,
+			call.sessionCwd,
+			call.allowedRoots,
+			home,
+			seal,
+			operandPositions[operand] ?? "a command argument",
+		);
+		if (verdict.scope === "ask") return verdict;
+	}
+	return null;
+}
+
+/** The suffix that names the danger classes behind an early floor's ask reason (the substitution, bail, and envVector floors return before the danger branch, so the class names ride the floor's reason). */
+function bashDangerClassSuffix(scan: BashScanResult): string {
+	const classes = scan.dangerClasses ?? [];
+	return classes.length > 0 ? `; the command also carries ${classes.join(", ")}` : "";
+}
+
+/**
  * The whole tool_call decision for one bash call, as data, sharing the
  * path gate's ask/block machinery: a degraded seal leg asks every bash
  * call (the release leg because a shell command is a potential path
@@ -1771,25 +1879,66 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 	if (scan.substitution) {
 		const kinds = scan.substitutionKinds ?? [];
 		return askBash(
-			kinds.length > 0
+			(kinds.length > 0
 				? `command carries expansion the scanner cannot see through (${kinds.join(", ")}); the scope pass biases toward asking`
-				: "command carries an expansion whose result the scanner cannot see; the scope pass biases toward asking",
+				: "command carries an expansion whose result the scanner cannot see; the scope pass biases toward asking") + bashDangerClassSuffix(scan),
 		);
 	}
 	if (scan.bail) {
-		return askBash("the command did not parse cleanly (a syntax error or broken quoting); the scope pass biases toward asking");
+		return askBash("the command did not parse cleanly (a syntax error or broken quoting); the scope pass biases toward asking" + bashDangerClassSuffix(scan));
 	}
 	if (scan.envVector) {
 		const vectorText =
 			"a variable the shell or its loader consumes for deferred or indirect execution (prompt hook, startup file, startup directory, preloaded library, audit module, library search path, trace output, executable lookup), which the scanner cannot evaluate";
 		return askBash(
-			scan.envVectorPosture === "env spelling"
+			(scan.envVectorPosture === "env spelling"
 				? `command carries ${scan.envVector} in an env spelling, ${vectorText}; approve interactively or drop the spelling`
-				: `command assigns ${scan.envVector}, ${vectorText}; approve interactively or drop the assignment`,
+				: `command assigns ${scan.envVector}, ${vectorText}; approve interactively or drop the assignment`) + bashDangerClassSuffix(scan),
 		);
 	}
 	if (scan.cdAsk) {
 		return askBash(scan.cdAsk);
+	}
+	// The danger branch (EXT-52-2, the consolidation): one composed ask
+	// per call carrying the danger class and the scope evidence together,
+	// in the deterministic class-then-scope order, with the escaping
+	// candidate preserved for the grant ledger (an approved danger ask
+	// records no grant unless a scope candidate exists, the existing
+	// no-candidate semantics). Headless, the capability-class split
+	// governs (the Decision Log): the recursive-remove class with a scope
+	// candidate forwards through the fence-ask channel and applies on
+	// approval - same-user write power is already destruction-equivalent
+	// over user-writable files, so forwarding adds no capability class
+	// beyond what the disclaimed honor-site boundary concedes - while the
+	// superuser and mode-777 classes create new capability classes (host
+	// privilege, setuid footholds) and block headless even with a
+	// candidate present; an in-scope danger ask blocks fail-closed with
+	// the interactive remedy. The confined-rm exemption
+	// (scan.dangerExempt) suppresses the branch for the /tmp cleanup
+	// idiom, the ported doctrine: only fully parsed shapes earn leniency.
+	const dangerClasses = scan.dangerClasses ?? [];
+	if (dangerClasses.length > 0 && scan.dangerExempt !== true) {
+		const dangerDetail = dangerClasses.join("; ");
+		const scopeAsk = firstBashScopeAsk(scan, call, home, effectiveSeal);
+		const detail = scopeAsk === null ? dangerDetail : `${dangerDetail}; ${scopeAsk.detail}`;
+		const candidate = scopeAsk?.escapingCandidate;
+		const denyReason = `${call.toolName} blocked by the workspace-fence: ${detail}`;
+		if (!call.hasUI) {
+			if (candidate !== undefined && dangerClasses.every((className) => className === DANGER_CLASS_RECURSIVE_REMOVE)) {
+				return { action: "block", reason: `${denyReason}${HEADLESS_REMEDY}`, grantCandidate: candidate, askEvidence: detail };
+			}
+			return { action: "block", reason: `${denyReason}${HEADLESS_REMEDY}` };
+		}
+		if (call.approved === undefined) {
+			return {
+				action: "ask",
+				title: `⚠️ Dangerous bash command:\n\n  ${commandText}\n\n${detail}\n\nAllow?`,
+				denyReason,
+				grantCandidate: candidate,
+			};
+		}
+		if (call.approved) return { action: "pass" };
+		return { action: "block", reason: denyReason };
 	}
 	const operandPositions = scan.operandPositions ?? {};
 	// The EXT-40 bounded-substitution allowance: each proven site's inner
@@ -1956,8 +2105,9 @@ export const FENCE_ASK_CHOICE_NO = "No";
 export const FENCE_ASK_CHOICES = [FENCE_ASK_CHOICE_YES, FENCE_ASK_CHOICE_ALWAYS, FENCE_ASK_CHOICE_NO];
 
 /**
- * The extension entry point pi's loader requires (the permission-gate
- * shape): register one tool_call handler that maps the decision data
+ * The extension entry point pi's loader requires (the single bash gate
+ * since the EXT-52-2 consolidation retired the second one): register
+ * one tool_call handler that maps the decision data
  * onto the live session. Bash calls dispatch to the bash decider, every
  * other tool to the path decider. The extra-root union evaluates
  * lazily once per process at the first gated verdict (fenceExtraRoots:
@@ -1976,7 +2126,9 @@ export const FENCE_ASK_CHOICES = [FENCE_ASK_CHOICE_YES, FENCE_ASK_CHOICE_ALWAYS,
  * set to any non-empty value at registration, captures the launch
  * posture: the handler passes every call with no seal, root, scan,
  * prompt, or forward consulted, and /fence on refuses for the whole
- * session, so a deliberate launch-time isolation decision holds. The
+ * session, so a deliberate launch-time isolation decision holds; the
+ * switch disarms both policies (the scope gate and the bash danger
+ * pass) as one off-switch, and the posture surfaces name both. The
  * in-session /fence command (off, on, status; bare is status) is the
  * only mutator of the closure-scoped armed flag the handler consults
  * first on every call, so no agent tool call can reach it and every
@@ -2047,34 +2199,34 @@ export default function (pi: ExtensionAPI) {
 			if (arg === "off") {
 				if (launchDisabled) {
 					if (ctx.hasUI) {
-						ctx.ui.notify("fence: already disarmed by the launch posture (FENCE_DISABLE set); nothing changed", "info");
+						ctx.ui.notify("fence: already disarmed by the launch posture (FENCE_DISABLE set); both policies (the scope gate and the bash danger pass) stay off; nothing changed", "info");
 					}
 					return;
 				}
 				disarmed = true;
 				if (ctx.hasUI) {
-					ctx.ui.notify("fence: disarmed for this session; every gated call passes until /fence on or a runtime replacement re-arms", "info");
+					ctx.ui.notify("fence: disarmed for this session; both policies (the scope gate and the bash danger pass) pass every call until /fence on or a runtime replacement re-arms", "info");
 				}
 				return;
 			}
 			if (arg === "on") {
 				if (launchDisabled) {
 					if (ctx.hasUI) {
-						ctx.ui.notify("fence: /fence on refused: FENCE_DISABLE is set and holds for the whole session; unset it and restart pi to arm the gate", "warning");
+						ctx.ui.notify("fence: /fence on refused: FENCE_DISABLE is set and holds for the whole session; both policies (the scope gate and the bash danger pass) stay off; unset it and restart pi to arm the gate", "warning");
 					}
 					return;
 				}
 				disarmed = false;
 				if (ctx.hasUI) {
-					ctx.ui.notify("fence: armed for this session", "info");
+					ctx.ui.notify("fence: armed for this session (both policies: the scope gate and the bash danger pass)", "info");
 				}
 				return;
 			}
 			if (arg === "" || arg === "status") {
 				const state = launchDisabled || disarmed ? "disarmed" : "armed";
 				const posture = launchDisabled
-					? "FENCE_DISABLE set; the launch floor holds for the whole session"
-					: "FENCE_DISABLE unset";
+					? "FENCE_DISABLE set; the launch floor holds for the whole session and both policies (the scope gate and the bash danger pass) stay disarmed"
+					: "FENCE_DISABLE unset; both policies (the scope gate and the bash danger pass) armed";
 				if (ctx.hasUI) {
 					ctx.ui.notify(`fence: ${state} for this session (launch posture: ${posture})`, "info");
 				}

@@ -65,7 +65,7 @@ launch env carries `FENCE_DISABLE`.
   directory into this file.
 - `PISCOPE_EXTRA_ROOTS`: colon-separated absolute paths appended to the
   union.
-- `FENCE_DISABLE`: set to any non-empty value at launch, disarms the gate for the whole session (nothing prompts, blocks, or forwards, while every import route stays intact); unset or empty arms the gate. The posture is a floor: `/fence on` cannot override a launch with `FENCE_DISABLE` set, and `/fence status` reports it; the in-session switch for a fence-on launch is `/fence off` (Policy above).
+- `FENCE_DISABLE`: set to any non-empty value at launch, disarms the gate for the whole session (nothing prompts, blocks, or forwards, while every import route stays intact); unset or empty arms the gate. The switch is the single off-switch for both policies (the scope gate and the bash danger pass) and every posture surface (`/fence off`, `status`, the already-disarmed launch notice, the `/fence on` refusal, and the launch-posture line) names both. The posture is a floor: `/fence on` cannot override a launch with `FENCE_DISABLE` set, and `/fence status` reports it; the in-session switch for a fence-on launch is `/fence off` (Policy above).
 
 The union evaluates once per process (memoized): a config or env edit
 mid-session needs a restart. Dispatched children receive their starting
@@ -84,7 +84,15 @@ Report bodies ride a file redirect: write the body to an in-scope or temp-subtre
 
 Path references inside data arguments do not ask: a tasks log message positional and the `--digest` and `--section` values are argument bytes the CLI prints or stores and never opens or executes, so a log message or report digest carrying an absolute path passes headless, and the same holds for a path named inside an echo argument. The operand positions keep gating: the taskfile positional, the `--dir`, `--slug`, and `--from` values, and the report body file argument extract as paths, so an out-of-scope board root or report body still asks, and a quoted real-access operand such as `cat "/etc/passwd"` still asks.
 
-The data typing carries a consumer bound: argument bytes piped into a stage that reads stdin as script or as the command line it executes (a shell, an interpreter, su, ssh, eval, or xargs) gate as words from that stream, so `echo /etc/passwd | xargs ls` asks even though the echo argument alone passes.
+The data typing carries a consumer bound: argument bytes piped into a stage that reads stdin as script or as the command line it executes (a shell, an interpreter, su, ssh, eval, or an argv builder: xargs, parallel, or xe) gate as words from that stream on both policies, so `echo /etc/passwd | xargs ls` asks even though the echo argument alone passes, a danger shape piped toward such a consumer asks (`echo 'sudo id' | bash`), and a heredoc body forwarded through a compound stage into a downstream consumer gates too. The raw-dollar backstop covers the heredoc-body and here-string postures only: the pipe-fed posture has none, so a dollar-bearing word rides the data exemption toward the consumer unless its literal form is path-like (`echo 'touch $F' | bash` passes; the spelling is pinned). The consumer set stays a modeled-shape list: an unknown identity outside it that executes stdin stays ungated, the accepted fail-closed corner, and no closure beyond the modeled set is claimed.
+
+## The consolidated bash danger pass
+
+The EXT-52 consolidation retired the second bash gate (the permission-gate extension and its lexical walker) and moved the danger patterns onto the same tree-sitter walk the scope pass reads, so one parse feeds both policies and one composed ask answers every bash call. The trigger classes: a recursive rm under any flag order or cluster (`rm -fr`, `rm -f -r`, and `rm --force -r` ask where the retired regex was order-blind), a sudo command identity (directory prefixes stripped; wrapper spellings such as env, time, xargs, and exec keep asking through a one-level look-through), and a chmod or chown whose mode or owner positional carries 777 (a filename carrying 777 no longer trips). Path references in data arguments stay exempt per the 2026-11-29 23:50 directive: an unquoted or quoted danger shape at an echo or tasks data position passes, because the stream seam re-gates the bytes whenever a consumer can receive them.
+
+Nested danger re-parses recursively under a bounded depth (asking past the bound): an executor payload (`bash -c 'rm -rf /etc'`), a seam-active heredoc or here-string body, or a piped consumer stream gates, and a quoted danger word inside an executor payload still asks (the ported recall). The confined-rm exemption ports with its doctrine: only fully parsed shapes earn leniency, so every redirect form (file redirects, heredocs, and here-strings included), comment, loop, substitution, executor, and interposition refuses, every command node must be a plain recursive rm with absolute, unquoted, /tmp-confined operands, and one new leniency is pinned: a subshell-wrapped confined rm earns the exemption the lexical bail refused.
+
+The composed ask carries the danger class and the scope evidence together with the escaping candidate preserved for the grant ledger, and a danger word behind the substitution, bail, or envVector floor names its class in that floor's reason. Headless, the capability-class split governs: the recursive-remove class with a scope candidate forwards through the fence-ask channel and applies on approval (same-user write power is already destruction-equivalent over user-writable files, so the channel adds no capability class beyond what the same-user residual concedes), while the superuser and mode-777 classes block headless even with a candidate present, and an in-scope danger ask blocks fail-closed with the interactive remedy.
 
 Filename discovery through an `ls | grep` pipeline trips the substitution bias the moment its result feeds an expansion, so discovery uses literal filenames; a tasks-CLI verb that lists current task filenames is the durable replacement and is flagged to the manager as out-of-territory work (the CLI lives in the dotfiles repo's shell/, outside the fence territory).
 
@@ -169,6 +177,28 @@ the code carries it.
   statements live at the honor site (`workspace-fence.ts` header), the
   channel (`ask-channel.ts` header), and the wire (`ask-wire.ts`
   header).
+- Write-then-execute choreography (the consolidated gate's accepted
+  residual): an echo or tee payload written into an in-scope tmp file
+  (truncate, append, or `tee -a` spellings, all pinned) and executed by
+  a later statement in the same command text passes where the
+  pre-consolidation gates asked, because the choreography is fully
+  visible in one parse and is declined on analysis cost (a
+  write-then-read dataflow seam would over-ask benign writer-reader
+  shapes and add a second consumer vocabulary); the cross-call variant
+  stays invisible behind the one-call-at-a-time boundary. The file-seam
+  extension is captured as deferred work.
+- Sed script write and read targets: the sed script argument is not
+  shell-executed and not path-extracted, but the script's own write
+  and read commands name files the tool opens, the pre-existing EXT-34
+  residual; modeling the targets is a per-command sub-language
+  analysis, captured as deferred work.
+- Consumer vocabulary bound: the seam consumer set is a modeled-shape
+  list (the shells, su, ssh, eval, the interpreters, a redirect-only
+  exec, and the argv builders xargs, parallel, and xe), so an unknown
+  identity outside it that executes stdin stays ungated; the corner is
+  accepted fail-closed and no closure beyond the modeled set is
+  claimed. The raw-dollar backstop covers the heredoc-body and
+  here-string postures only; the pipe-fed posture has none.
 - Env chain: the spawn composes the parent env wholesale, so the root
   path and token ride every grandchild's env through the plain spawn
   chain. Leaked by design; keeping other users out rests on the 0700

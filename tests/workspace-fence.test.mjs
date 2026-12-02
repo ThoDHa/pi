@@ -3347,7 +3347,7 @@ try {
 	// accepted is the unknown-consumer remainder beyond the modeled set)
 	check(
 		"echo piped into parallel gates its upstream argument bytes",
-		(await realBashGate({ input: { command: `echo ${outsideDir}/fence.md | parallel cat` } })).action,
+		(await realBashGate({ input: { command: `echo /etc/ext52-probe/fence.md | parallel cat` } })).action,
 		"ask",
 	);
 	check(
@@ -3357,12 +3357,12 @@ try {
 	);
 	check(
 		"echo piped into xe gates its upstream argument bytes",
-		(await realBashGate({ input: { command: `echo ${outsideDir}/fence.md | xe cat` } })).action,
+		(await realBashGate({ input: { command: `echo /etc/ext52-probe/fence.md | xe cat` } })).action,
 		"ask",
 	);
 	check(
 		"a heredoc-fed parallel body gates",
-		(await realBashGate({ input: { command: `parallel << 'EOF'\ncat ${outsideDir}/fence.md\nEOF` } })).action,
+		(await realBashGate({ input: { command: `parallel << 'EOF'\ncat /etc/ext52-probe/fence.md\nEOF` } })).action,
 		"ask",
 	);
 	check(
@@ -3383,12 +3383,12 @@ try {
 	// delivered the consumer identity to that branch)
 	check(
 		"a compound-wrapped heredoc forwarded to a downstream consumer gates",
-		(await realBashGate({ input: { command: `{ cat << 'EOF'\ncat ${outsideDir}/fence.md\nEOF\n} | xargs cat` } })).action,
+		(await realBashGate({ input: { command: `{ cat << 'EOF'\ncat /etc/ext52-probe/fence.md\nEOF\n} | xargs cat` } })).action,
 		"ask",
 	);
 	check(
 		"a subshell-wrapped heredoc forwarded to a downstream consumer gates",
-		(await realBashGate({ input: { command: `(cat << 'EOF'\ncat ${outsideDir}/fence.md\nEOF\n) | xargs cat` } })).action,
+		(await realBashGate({ input: { command: `(cat << 'EOF'\ncat /etc/ext52-probe/fence.md\nEOF\n) | xargs cat` } })).action,
 		"ask",
 	);
 	check(
@@ -3449,15 +3449,15 @@ try {
 	// evidence together, the escaping candidate preserved, in the
 	// deterministic class-then-scope order
 	{
-		const composed = await realBashGate({ input: { command: `rm -rf ${outsideDir}` } });
+		const composed = await realBashGate({ input: { command: `rm -rf /etc/ext52-probe` } });
 		check("the composed danger-and-scope ask carries one decision", composed.action, "ask");
 		checkContains("the composed ask title names the danger class", composed.title ?? "", "a recursive remove");
-		checkContains("the composed ask title names the scope evidence", composed.title ?? "", outsideDir);
-		check("the composed ask preserves the escaping candidate", composed.grantCandidate, outsideDir);
-		const composedHeadless = await realBashGate({ input: { command: `rm -rf ${outsideDir}` }, hasUI: false });
-		check("the composed headless block carries the candidate for the forward branch", composedHeadless.grantCandidate, outsideDir);
+		checkContains("the composed ask title names the scope evidence", composed.title ?? "", "/etc/ext52-probe");
+		check("the composed ask preserves the escaping candidate", composed.grantCandidate, "/etc/ext52-probe");
+		const composedHeadless = await realBashGate({ input: { command: `rm -rf /etc/ext52-probe` }, hasUI: false });
+		check("the composed headless block carries the candidate for the forward branch", composedHeadless.grantCandidate, "/etc/ext52-probe");
 		checkContains("the composed headless evidence names the danger class first", composedHeadless.askEvidence ?? "", "a recursive remove");
-		checkContains("the composed headless evidence names the scope evidence", composedHeadless.askEvidence ?? "", outsideDir);
+		checkContains("the composed headless evidence names the scope evidence", composedHeadless.askEvidence ?? "", "/etc/ext52-probe");
 	}
 
 	// headless class split: the recursive-remove class with a candidate
@@ -3466,14 +3466,14 @@ try {
 	// superuser and mode-777 classes block even with a candidate present;
 	// an in-scope danger ask blocks fail-closed with the interactive remedy
 	{
-		const recursiveOnly = await realBashGate({ input: { command: `rm -rf ${outsideDir}` }, hasUI: false });
-		check("the recursive-remove class with a candidate is forwardable", recursiveOnly.grantCandidate, outsideDir);
+		const recursiveOnly = await realBashGate({ input: { command: `rm -rf /etc/ext52-probe` }, hasUI: false });
+		check("the recursive-remove class with a candidate is forwardable", recursiveOnly.grantCandidate, "/etc/ext52-probe");
 		check("the recursive-remove forward carries evidence", typeof recursiveOnly.askEvidence === "string" && recursiveOnly.askEvidence.length > 0, true);
-		const superuserCandidate = await realBashGate({ input: { command: `sudo cat ${outsideDir}/fence.md` }, hasUI: false });
+		const superuserCandidate = await realBashGate({ input: { command: `sudo cat /etc/passwd` }, hasUI: false });
 		check("the superuser class blocks headless even with a candidate", superuserCandidate.action, "block");
 		check("the superuser block carries no candidate (cannot forward)", superuserCandidate.grantCandidate, undefined);
 		checkContains("the superuser block names the class", superuserCandidate.reason ?? "", "a superuser invocation");
-		const modeCandidate = await realBashGate({ input: { command: `chmod 777 ${outsideDir}/fence.md` }, hasUI: false });
+		const modeCandidate = await realBashGate({ input: { command: `chmod 777 /etc/passwd` }, hasUI: false });
 		check("the mode-777 class blocks headless even with a candidate", modeCandidate.action, "block");
 		check("the mode-777 block carries no candidate (cannot forward)", modeCandidate.grantCandidate, undefined);
 		const inScope = await realBashGate({ input: { command: "rm -rf /tmp/pg-ext52/x && echo done" }, hasUI: false });
@@ -5324,10 +5324,17 @@ try {
 		(await bashGate({ input: { command: "python3 notes.txt" } })).action,
 		"pass",
 	);
+	// SEMANTIC FLIP (EXT-52-2, the consolidation): the decider now owns
+	// the superuser class the retired permission-gate matched (its raw
+	// regex asked exactly this shape), so the sudo-prefixed heredoc asks
+	// through the composed danger branch where the scope-only posture
+	// passed; the body extraction itself still passes through the seam
+	// (the scan-level operands pin above holds), the ask is the ported
+	// sudo recall, not a scope regression.
 	check(
-		"a sudo shell heredoc with an in-scope body passes through extraction",
+		"a sudo shell heredoc with an in-scope body asks (the ported superuser recall)",
 		(await bashGate({ input: { command: "sudo bash << EOF\ncat notes.txt\nEOF" } })).action,
-		"pass",
+		"ask",
 	);
 	check(
 		"a plain argument mentioning a shell word keeps the no-heredoc posture",
