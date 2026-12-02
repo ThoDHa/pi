@@ -235,6 +235,7 @@ export async function load(url, context, next) {
 	function makeStubPi() {
 		const handlers = {};
 		const tools = {};
+		const commands = {};
 		const messages = [];
 		const stubPi = {
 			on(name, handler) {
@@ -243,11 +244,14 @@ export async function load(url, context, next) {
 			registerTool(tool) {
 				tools[tool.name] = tool;
 			},
+			registerCommand(name, command) {
+				commands[name] = command;
+			},
 			sendMessage(message, options) {
 				messages.push({ message, options });
 			},
 		};
-		return { stubPi, handlers, tools, messages };
+		return { stubPi, handlers, tools, commands, messages };
 	}
 
 	function loadFactory() {

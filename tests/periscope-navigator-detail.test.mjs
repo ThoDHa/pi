@@ -151,6 +151,34 @@ assert.equal(
 	"a node predating the level wiring renders no thinking field",
 );
 
+// --- agent target: the routing origin field (EXT-43) ---
+
+const routingRegistry = createDispatchRegistry();
+const routingTask = routingRegistry.startTask({ mode: "single", prompt: "routing detail", now: 1_000 });
+routingRegistry.startRound(routingTask.id, [
+	{ agent: "planner", routingOrigin: "group", routingGroup: "zai" },
+	{ agent: "scout", routingOrigin: "override" },
+	{ agent: "worker", routingOrigin: "frontmatter" },
+	{ agent: "reviewer" },
+], 1_000);
+const routingNavTasks = buildNavigatorTasks(routingRegistry, [], NOW);
+const routingState = createExpansionState();
+routingState.completedExpanded = true;
+const routingRows = flattenNavigatorTree(routingNavTasks, routingState);
+routingRows.filter((row) => row.kind === "round").forEach((row) => routingState.roundOverrides.set(row.id, true));
+const routedRows = flattenNavigatorTree(routingNavTasks, routingState);
+
+const routingFieldOf = (label) => {
+	const row = routedRows.find((candidate) => candidate.kind === "agent" && candidate.label === label);
+	assert.ok(row, `the routing fixture exposes the ${label} agent row`);
+	const model = resolveDetailModel(row, routingNavTasks);
+	return Object.fromEntries(model.fields.map((field) => [field.label, field.value])).routing;
+};
+assert.equal(routingFieldOf("planner"), "zai (group)", "the detail pane names the active group as the routing origin");
+assert.equal(routingFieldOf("scout"), "override", "the detail pane marks a per-agent override origin");
+assert.equal(routingFieldOf("worker"), "frontmatter", "the detail pane names the frontmatter origin");
+assert.equal(routingFieldOf("reviewer"), undefined, "a node predating the routing wiring renders no routing field");
+
 // --- agent target: failed agent reports the stop reason and error ---
 
 const failedRows = flattenNavigatorTree(buildNavigatorTasks(registry, [], NOW), expandedState);

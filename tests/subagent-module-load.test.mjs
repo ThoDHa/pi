@@ -123,7 +123,7 @@ const stubPi = new Proxy(
 	{
 		get(_target, prop) {
 			return (...args) => {
-				registeredCalls.push({ method: String(prop), name: args[0]?.name });
+				registeredCalls.push({ method: String(prop), name: typeof args[0] === "string" ? args[0] : args[0]?.name });
 			};
 		},
 	},
@@ -139,9 +139,16 @@ checkDeepLabel();
 
 function checkDeepLabel() {
 	const registered = registeredCalls.map((call) => `${call.method}:${call.name ?? "*"}`).sort();
-	const expected = ["on:*", "on:*", "on:*", "registerTool:jobs", "registerTool:subagent"].sort();
+	const expected = [
+		"on:agent_before_settle",
+		"on:session_shutdown",
+		"on:session_start",
+		"registerCommand:provider",
+		"registerTool:jobs",
+		"registerTool:subagent",
+	].sort();
 	check(
-		"the factory registers the two tools and three event handlers",
+		"the factory registers the two tools, the provider command, and the three event handlers",
 		JSON.stringify(registered),
 		JSON.stringify(expected),
 	);

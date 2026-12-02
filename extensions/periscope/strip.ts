@@ -27,6 +27,7 @@ import {
 	statusGlyph,
 	type StatusGlyphName,
 } from "../subagent/registry.ts";
+import { formatRoutingOrigin } from "../subagent/routing.ts";
 
 /** Strip widget line budget. Content lines are capped at maxLines minus the overflow and hint reservations. */
 export const STRIP_MAX_LINES = 12;
@@ -50,6 +51,10 @@ export interface StripAgentEntry {
 	durationText: string;
 	/** Pi ThinkingLevel value the agent runs at, when the node recorded one; absent renders nothing (pre-wiring records). */
 	thinkingLevel?: string;
+	/** Routing origin the agent's model resolved from (EXT-43); only the group and override origins render a segment (pre-wiring and frontmatter/session records render nothing). */
+	routingOrigin?: string;
+	/** Active group name, rendered for a group origin. */
+	routingGroup?: string;
 }
 
 export interface StripRoundEntry {
@@ -118,6 +123,8 @@ function agentEntryLine(entry: StripAgentEntry): StripLine {
 	];
 	const level = formatThinkingLevel(entry.thinkingLevel);
 	if (level) segments.push({ text: ` · ${level}`, color: "muted" });
+	const routing = formatRoutingOrigin(entry.routingOrigin, entry.routingGroup);
+	if (routing) segments.push({ text: ` · ${routing}`, color: "muted" });
 	segments.push({ text: ` · ${entry.durationText}`, color: "muted" });
 	return { segments };
 }
@@ -214,6 +221,8 @@ function agentEntry(agent: DispatchAgentNode, now: number): StripAgentEntry {
 		glyph: agent.status,
 		durationText: formatDuration((agent.finishedAt ?? now) - agent.startedAt),
 		thinkingLevel: agent.thinkingLevel,
+		routingOrigin: agent.routingOrigin,
+		routingGroup: agent.routingGroup,
 	};
 }
 

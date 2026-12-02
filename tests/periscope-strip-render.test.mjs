@@ -28,6 +28,10 @@
  * spawn-time thinking level joins the agent chip between the name and
  * the duration (compact token), absent on pre-wiring nodes and on the
  * agentNames fallback so those render the baseline shape unchanged.
+ * EXT-43: the routing origin joins the chip after the level (the active
+ * group name for a group origin, the override marker for an override),
+ * absent on pre-wiring nodes and on frontmatter/session origins so
+ * those render the dense baseline unchanged.
  */
 
 import assert from "node:assert/strict";
@@ -293,6 +297,15 @@ const levelView = buildStripTasks(levelRegistry, [], 4_000)[0];
 assert.equal(levelView.entries.length, 1);
 assert.equal(levelView.entries[0].thinkingLevel, "high", "the chip entry carries the node's recorded thinking level");
 
+// --- buildStripTasks: the spawn-time routing origin maps onto the agent chip (EXT-43) ---
+
+const originRegistry = createDispatchRegistry();
+const originTask = originRegistry.startTask({ mode: "single", prompt: "origin chip", now: 1_000 });
+originRegistry.startRound(originTask.id, [{ agent: "planner", thinkingLevel: "high", routingOrigin: "group", routingGroup: "zai" }], 1_000);
+const originView = buildStripTasks(originRegistry, [], 4_000)[0];
+assert.equal(originView.entries[0].routingOrigin, "group", "the chip entry carries the node's recorded routing origin");
+assert.equal(originView.entries[0].routingGroup, "zai", "the chip entry carries the node's recorded routing group");
+
 levelRegistry.startTask({ mode: "single", prompt: "no level", now: 1_000 });
 levelRegistry.startRound("task-2", [{ agent: "scout" }], 1_000);
 const bareLevelView = buildStripTasks(levelRegistry, [], 4_000)[1];
@@ -321,6 +334,33 @@ assert.ok(lineContains(leveledLines[1], "planner · high · 45s"), "the chip ren
 assert.ok(lineContains(leveledLines[2], "reviewer · min · 12s"), "the dense chip uses the compact token");
 assert.equal(lineContains(leveledLines[3], "scout · 8s"), true, "a chip without a level renders the baseline name-duration shape unchanged");
 assert.equal(lineContains(leveledLines[3], "undefined"), false, "an absent level never leaks the literal into the line");
+
+// --- the routing origin joins the chip after the level (EXT-43) ---
+
+// A group-routed agent shows the active group name; an override-marked
+// agent shows the override marker; frontmatter/session origins and
+// pre-wiring nodes stay dense (no segment), so the baseline shapes are
+// byte-identical.
+const routedTask = {
+	label: "EXT-43",
+	mode: "single",
+	live: true,
+	glyph: "running",
+	settledAt: null,
+	entries: [
+		{ kind: "agent", name: "planner", glyph: "running", durationText: "45s", thinkingLevel: "high", routingOrigin: "group", routingGroup: "zai" },
+		{ kind: "agent", name: "worker", glyph: "running", durationText: "8s", thinkingLevel: "low", routingOrigin: "override" },
+		{ kind: "agent", name: "scout", glyph: "running", durationText: "12s", thinkingLevel: "low", routingOrigin: "frontmatter" },
+		{ kind: "agent", name: "reviewer", glyph: "running", durationText: "30s" },
+	],
+};
+const routedLines = renderStripLines([routedTask], { hint: "hint" });
+assert.ok(lineContains(routedLines[1], "planner · high · zai · 45s"), "the chip renders the active group between the level and the duration");
+assert.ok(lineContains(routedLines[2], "worker · low · override · 8s"), "the chip marks a per-agent override");
+assert.ok(lineContains(routedLines[3], "scout · low · 12s"), "a frontmatter origin renders the baseline dense shape");
+assert.equal(lineContains(routedLines[3], "zai"), false, "no group segment leaks onto an unrouted line");
+assert.ok(lineContains(routedLines[4], "reviewer · 30s"), "a pre-wiring node renders the baseline shape unchanged");
+assert.equal(lineContains(routedLines[4], "undefined"), false, "an absent origin never leaks the literal into the line");
 
 // --- buildStripTasks: snapshots without node data fall back to agentNames ---
 

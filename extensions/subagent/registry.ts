@@ -63,6 +63,10 @@ export interface DispatchAgentSeed {
 	model?: string;
 	/** Resolved pi ThinkingLevel value the agent runs at, when known. */
 	thinkingLevel?: string;
+	/** Routing origin the agent's model resolved from (EXT-43): override | group | frontmatter | session. */
+	routingOrigin?: string;
+	/** Active group name the model came from, set only when routingOrigin is "group". */
+	routingGroup?: string;
 }
 
 export interface DispatchAgentNode {
@@ -82,6 +86,10 @@ export interface DispatchAgentNode {
 	model?: string;
 	/** Pi ThinkingLevel value the agent runs at, when known; resolved at spawn and recorded at node creation. */
 	thinkingLevel?: string;
+	/** Routing origin the agent's model resolved from (EXT-43), recorded at node creation; absent on pre-wiring nodes. */
+	routingOrigin?: string;
+	/** Active group name the model came from, set only when routingOrigin is "group". */
+	routingGroup?: string;
 	/** Effective working directory of the agent process, when known. */
 	cwd?: string;
 	usage?: DispatchUsageSnapshot;
@@ -110,6 +118,8 @@ export interface DispatchAgentUpdate {
 	thinkingLog?: DispatchThinkingEntry[];
 	model?: string;
 	thinkingLevel?: string;
+	routingOrigin?: string;
+	routingGroup?: string;
 	cwd?: string;
 	usage?: DispatchUsageSnapshot;
 	result?: DispatchResultSnapshot;
@@ -229,6 +239,8 @@ export function createDispatchRegistry(): DispatchRegistry {
 					step: slot.step,
 					model: slot.model,
 					thinkingLevel: slot.thinkingLevel,
+					routingOrigin: slot.routingOrigin,
+					routingGroup: slot.routingGroup,
 					status: "running",
 					startedAt: now ?? Date.now(),
 				})),
@@ -250,6 +262,8 @@ export function createDispatchRegistry(): DispatchRegistry {
 				step: input.step,
 				model: input.model,
 				thinkingLevel: input.thinkingLevel,
+				routingOrigin: input.routingOrigin,
+				routingGroup: input.routingGroup,
 				status: "running",
 				startedAt: now ?? Date.now(),
 			};
@@ -304,6 +318,8 @@ export function mergeAgentUpdate(node: DispatchAgentNode, update: DispatchAgentU
 	if (update.thinkingLog !== undefined) node.thinkingLog = update.thinkingLog;
 	if (update.model !== undefined) node.model = update.model;
 	if (update.thinkingLevel !== undefined) node.thinkingLevel = update.thinkingLevel;
+	if (update.routingOrigin !== undefined) node.routingOrigin = update.routingOrigin;
+	if (update.routingGroup !== undefined) node.routingGroup = update.routingGroup;
 	if (update.cwd !== undefined) node.cwd = update.cwd;
 	if (update.usage !== undefined) node.usage = update.usage;
 	if (update.result !== undefined) node.result = update.result;
