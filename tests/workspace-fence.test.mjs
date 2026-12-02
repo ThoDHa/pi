@@ -2525,6 +2525,11 @@ try {
 		await disabledHandler({ toolName: "bash", input: { command: "cat /etc/passwd" } }, inertCtx),
 		undefined,
 	);
+	check(
+		"the disabled handler passes a danger-class bash call (FENCE_DISABLE is the single off-switch for both policies)",
+		await disabledHandler({ toolName: "bash", input: { command: "rm -rf /etc" } }, inertCtx),
+		undefined,
+	);
 	process.env[FENCE_DISABLE_ENV] = "";
 	const emptyValueHandler = registeredToolCallHandler();
 	delete process.env[FENCE_DISABLE_ENV];
@@ -2607,12 +2612,14 @@ try {
 	check("status on a fresh session reports armed", armedOut.notifications[0]?.message.includes("armed for this session"), true);
 	check("the armed status does not report disarmed", armedOut.notifications[0]?.message.includes("disarmed"), false);
 	checkContains("the armed status names the launch posture", armedOut.notifications[0]?.message ?? "", "FENCE_DISABLE unset");
+	checkContains("the armed status names both policies (the consolidated gate)", armedOut.notifications[0]?.message ?? "", "both policies");
 	const bareOut = ctxNotifying();
 	await callFence(bareOut, "");
 	check("a bare /fence reports the armed posture like status", bareOut.notifications[0]?.message.includes("armed for this session"), true);
 	const offOut = ctxNotifying();
 	await callFence(offOut, "off");
 	checkContains("the off notify reports the disarmed posture", offOut.notifications[0]?.message ?? "", "disarmed");
+	checkContains("the off notify names both policies (the single off-switch disclosure)", offOut.notifications[0]?.message ?? "", "both policies");
 	check("the off notify is informational", offOut.notifications[0]?.level, "info");
 	const disarmedPassRead = await armed.handlers[0].handler(
 		{ toolName: "read", input: { path: "/etc/passwd" } },
@@ -2630,6 +2637,15 @@ try {
 	check(
 		"the disarmed handler passes an out-of-scope bash call without prompting or blocking",
 		disarmedPassBash,
+		undefined,
+	);
+	const disarmedPassDanger = await armed.handlers[0].handler(
+		{ toolName: "bash", input: { command: "rm -rf /etc" } },
+		ctxNotifying(false).ctx,
+	);
+	check(
+		"the disarmed handler passes a danger-class bash call (the toggle disarms both policies)",
+		disarmedPassDanger,
 		undefined,
 	);
 	const headlessOff = ctxNotifying(false);
@@ -2657,6 +2673,7 @@ try {
 	await callFence(disarmedStatus, "status");
 	checkContains("status after off reports disarmed", disarmedStatus.notifications.at(-1)?.message ?? "", "disarmed for this session");
 	checkContains("the disarmed status names the launch posture", disarmedStatus.notifications.at(-1)?.message ?? "", "FENCE_DISABLE unset");
+	checkContains("the disarmed status names both policies", disarmedStatus.notifications.at(-1)?.message ?? "", "both policies");
 	const usageOut = ctxNotifying();
 	await callFence(usageOut, "bogus");
 	check(
@@ -2691,6 +2708,7 @@ try {
 		await flooredCommand("on", flooredOn.ctx);
 	}
 	checkContains("the launch-floor on refusal names FENCE_DISABLE", flooredOn.notifications[0]?.message ?? "", "FENCE_DISABLE");
+	checkContains("the launch-floor on refusal names both policies", flooredOn.notifications[0]?.message ?? "", "both policies");
 	check("the launch-floor on refusal is a warning", flooredOn.notifications[0]?.level, "warning");
 	const flooredStillPass = await floored.handlers[0].handler(
 		{ toolName: "read", input: { path: "/etc/passwd" } },
@@ -2702,12 +2720,14 @@ try {
 		await flooredCommand("off", flooredOff.ctx);
 	}
 	checkContains("the launch-disabled off is a no-op notify naming the launch posture", flooredOff.notifications[0]?.message ?? "", "FENCE_DISABLE set");
+	checkContains("the launch-disabled off notify names both policies", flooredOff.notifications[0]?.message ?? "", "both policies");
 	const flooredStatus = ctxNotifying();
 	if (typeof flooredCommand === "function") {
 		await flooredCommand("status", flooredStatus.ctx);
 	}
 	checkContains("the launch-disabled status reports disarmed", flooredStatus.notifications[0]?.message ?? "", "disarmed for this session");
 	checkContains("the launch-disabled status names the launch posture", flooredStatus.notifications[0]?.message ?? "", "FENCE_DISABLE set");
+	checkContains("the launch-disabled status names both policies", flooredStatus.notifications[0]?.message ?? "", "both policies");
 
 	// --- PISCOPE-2-2: the AST detection layer swap -----------------------
 	// Pins for the tree-sitter detection layer behind the unchanged
@@ -3161,6 +3181,457 @@ try {
 		(await bashGate({ input: { command: `echo 'cat ${outsideDir}/fence.md' | tee ${customTmpDir}/ext52-payload.sh > /dev/null; bash ${customTmpDir}/ext52-payload.sh` } })).action,
 		"pass",
 	);
+
+	// --- EXT-52-2: the danger policy on the AST and the gate ------------
+	// --- consolidation ----------------------------------------------------
+	// The permission-gate danger patterns port onto the same tree-sitter
+	// walk and decideBashToolCall composes one ask per call, so the
+	// lexical walker and its extension retire with their corpus merged
+	// here. The trigger classes publish as BashScanResult data
+	// (dangerClasses in first-seen order, dangerExempt for the confined-rm
+	// exemption verdict) and the decision order gains the danger branch
+	// after cdAsk: one composed ask carrying the danger class and the
+	// scope evidence together, the escaping candidate preserved for the
+	// grant ledger, and the headless class split (the recursive-remove
+	// class with a candidate forwards through the fence-ask channel and
+	// applies on approval; the superuser and mode-777 classes block
+	// headless even with a candidate present; an in-scope danger ask
+	// blocks fail-closed with the interactive remedy), per the
+	// capability-class Decision Log entry. Executor payloads, seam-active
+	// stdin-script text, and seam-feed argument text re-parse recursively
+	// for danger under a bounded depth (asking past the bound), consuming
+	// the published seamFeeds rather than re-running the seam analysis
+	// (the anti-re-walk guarantee). The nested-text posture keeps the
+	// ported executor-payload recall: danger words inside a payload or a
+	// consumer feed trip as words, because the child shell or consumer
+	// executes the text, while outer data positions stay lenient (the
+	// mention class passes; the 2026-11-29 23:50 directive).
+
+	// scan surface: the danger fields publish as data
+	check(
+		"scan publishes the recursive-remove class for a recursive rm",
+		JSON.stringify((await scan("rm -rf /etc")).dangerClasses),
+		JSON.stringify(["a recursive remove"]),
+	);
+	check("scan marks an out-of-scope recursive rm not exempt", (await scan("rm -rf /etc")).dangerExempt, false);
+	check(
+		"scan publishes the confined-rm exemption verdict",
+		(await scan("rm -rf /tmp/pg/x")).dangerExempt,
+		true,
+	);
+	check(
+		"scan publishes the superuser class for a sudo identity",
+		JSON.stringify((await scan("sudo id")).dangerClasses),
+		JSON.stringify(["a superuser invocation"]),
+	);
+	check(
+		"scan publishes the superuser class for a path-qualified sudo spelling",
+		JSON.stringify((await scan("/usr/bin/sudo id")).dangerClasses),
+		JSON.stringify(["a superuser invocation"]),
+	);
+	check(
+		"scan publishes the mode-777 class for a chmod mode positional",
+		JSON.stringify((await scan("chmod 777 /tmp/f")).dangerClasses),
+		JSON.stringify(["a mode-777 permission change"]),
+	);
+	check(
+		"scan composes both classes for sudo riding a recursive rm",
+		JSON.stringify((await scan("sudo rm -rf /etc")).dangerClasses),
+		JSON.stringify(["a superuser invocation", "a recursive remove"]),
+	);
+	check(
+		"scan keeps an echo mention class-free (the mention-class pass)",
+		JSON.stringify((await scan("echo rm -rf /etc")).dangerClasses),
+		JSON.stringify([]),
+	);
+	check(
+		"scan keeps a filename carrying 777 class-free (the mode-positional flip)",
+		JSON.stringify((await scan("chmod 644 file777")).dangerClasses),
+		JSON.stringify([]),
+	);
+	check(
+		"scan keeps an inert command class-free and unexempt",
+		JSON.stringify((await scan("cat /tmp/pg/file")).dangerClasses),
+		JSON.stringify([]),
+	);
+	check(
+		"the subshell-wrapped confined rm earns the exemption (the pinned leniency)",
+		(await scan("(rm -rf /tmp/pg/x)")).dangerExempt,
+		true,
+	);
+	check(
+		"a CR glued inside one confined component stays one word for the exemption",
+		(await scan("rm -rf /tmp/pg/a\rb")).dangerExempt,
+		true,
+	);
+
+	// red-first danger matrix over the AST (real-scope roots: confined
+	// operands resolve inside the real tmpdir the exemption names)
+	const realBashGate = (overrides = {}) =>
+		decideBashToolCall({
+			toolName: "bash",
+			sessionCwd: cwdDir,
+			allowedRoots: realScopeRoots,
+			hasUI: true,
+			seal: { degraded: false, reasons: [] },
+			input: { command: "echo hello" },
+			...overrides,
+		});
+	check("recursive rm under a closed flag order asks", (await realBashGate({ input: { command: "rm -fr /etc" } })).action, "ask");
+	check("recursive rm under a split flag order asks", (await realBashGate({ input: { command: "rm -f -r /etc" } })).action, "ask");
+	check("recursive rm under a long-then-short order asks", (await realBashGate({ input: { command: "rm --force -r /etc" } })).action, "ask");
+	check("a path-qualified sudo identity asks", (await realBashGate({ input: { command: "/usr/bin/sudo id" } })).action, "ask");
+	check("a chmod 777 mode asks", (await realBashGate({ input: { command: "chmod 777 /etc/passwd" } })).action, "ask");
+	check("a chown 777 owner asks", (await realBashGate({ input: { command: "chown 777 /etc/passwd" } })).action, "ask");
+	check("a chmod filename carrying 777 passes (the mode-positional flip)", (await realBashGate({ input: { command: "chmod 644 file777" } })).action, "pass");
+	check("a subshell-wrapped confined rm passes (the pinned leniency)", (await realBashGate({ input: { command: "(rm -rf /tmp/pg-ext52/x)" } })).action, "pass");
+
+	// nested danger shapes trip through the bounded recursive re-parse
+	check("a danger shape inside an executor payload asks", (await realBashGate({ input: { command: "bash -c 'rm -rf /etc'" } })).action, "ask");
+	check(
+		"a quoted danger word inside an executor payload still asks (the recall pin)",
+		(await realBashGate({ input: { command: "bash -c 'echo \"sudo rm -rf /etc\"'" } })).action,
+		"ask",
+	);
+	check("an eval payload carrying a danger shape asks", (await realBashGate({ input: { command: "eval 'rm -rf /etc'" } })).action, "ask");
+	check(
+		"a seam-active heredoc body carrying a danger shape asks",
+		(await realBashGate({ input: { command: "bash << 'EOF'\nrm -rf /etc\nEOF" } })).action,
+		"ask",
+	);
+	check(
+		"a pipe-fed consumer stream carrying a danger word asks (sudo has no path)",
+		(await realBashGate({ input: { command: "echo 'sudo id' | bash" } })).action,
+		"ask",
+	);
+	check(
+		"an xargs-fed stream carrying a danger word asks (the argv-builder closure)",
+		(await realBashGate({ input: { command: "echo sudo id | xargs cat" } })).action,
+		"ask",
+	);
+	check(
+		"a benign nested payload past no depth passes",
+		(await realBashGate({ input: { command: `bash -c "bash -c 'echo inside-nesting'"` } })).action,
+		"pass",
+	);
+	{
+		let deepCommand = "sudo id";
+		for (let depth = 0; depth < 5; depth += 1) deepCommand = `bash -c "${deepCommand.replace(/"/g, "\\\"")}"`;
+		const deepScan = await scan(deepCommand);
+		checkContains(
+			"the recursive re-parse asks past its depth bound",
+			JSON.stringify(deepScan.dangerClasses ?? []),
+			"danger past the re-parse depth bound",
+		);
+	}
+
+	// census-precision pins: every redirect form refuses the confined-rm
+	// exemption (the heredoc-fed and here-string-fed shapes ask unchanged
+	// from the lexical gate), and the executor-payload recall holds
+	check(
+		"a heredoc-fed confined-rm body asks (every redirect form refuses the exemption)",
+		(await realBashGate({ input: { command: "bash << 'EOF'\nrm -rf /tmp/pg-ext52/x\nEOF" } })).action,
+		"ask",
+	);
+	check(
+		"a here-string-fed confined-rm body asks (every redirect form refuses the exemption)",
+		(await realBashGate({ input: { command: "bash <<< 'rm -rf /tmp/pg-ext52/x'" } })).action,
+		"ask",
+	);
+
+	// amendment bundle one: the pipe-fed deferred-consumer flip closes -
+	// parallel and xe join the consumer identity set, so the shapes that
+	// silently passed the data exemption toward them gate again, and the
+	// flip census carries the closure (the advisor found the silent pass
+	// and the manager ruled closure over pinning; the fail-closed corner
+	// accepted is the unknown-consumer remainder beyond the modeled set)
+	check(
+		"echo piped into parallel gates its upstream argument bytes",
+		(await realBashGate({ input: { command: `echo ${outsideDir}/fence.md | parallel cat` } })).action,
+		"ask",
+	);
+	check(
+		"a danger word piped into parallel asks",
+		(await realBashGate({ input: { command: "echo 'sudo id' | parallel" } })).action,
+		"ask",
+	);
+	check(
+		"echo piped into xe gates its upstream argument bytes",
+		(await realBashGate({ input: { command: `echo ${outsideDir}/fence.md | xe cat` } })).action,
+		"ask",
+	);
+	check(
+		"a heredoc-fed parallel body gates",
+		(await realBashGate({ input: { command: `parallel << 'EOF'\ncat ${outsideDir}/fence.md\nEOF` } })).action,
+		"ask",
+	);
+	check(
+		"scan publishes the parallel consumer identity",
+		JSON.stringify((await scan(`echo a | parallel`)).seamFeeds),
+		JSON.stringify([{ consumer: "parallel", text: "a", source: "pipe-fed argument text" }]),
+	);
+	check(
+		"the parallel argv-builder feed reads as a command line, not a script",
+		(await scan(`echo a | parallel`)).seamFeeds?.[0]?.text,
+		"a",
+	);
+
+	// amendment bundle two: the compound-wrapped heredoc forwarding gap
+	// closes - a compound stage whose inner statement reads a heredoc body
+	// and forwards it into a downstream consumer publishes the feed and
+	// gates the body words (the reviewer finding; the plumbing already
+	// delivered the consumer identity to that branch)
+	check(
+		"a compound-wrapped heredoc forwarded to a downstream consumer gates",
+		(await realBashGate({ input: { command: `{ cat << 'EOF'\ncat ${outsideDir}/fence.md\nEOF\n} | xargs cat` } })).action,
+		"ask",
+	);
+	check(
+		"a subshell-wrapped heredoc forwarded to a downstream consumer gates",
+		(await realBashGate({ input: { command: `(cat << 'EOF'\ncat ${outsideDir}/fence.md\nEOF\n) | xargs cat` } })).action,
+		"ask",
+	);
+	check(
+		"scan publishes the compound-wrapped heredoc feed toward the consumer",
+		JSON.stringify((await scan(`(cat << 'EOF'\ncat ${outsideDir}/fence.md\nEOF\n) | xargs cat`)).seamFeeds),
+		JSON.stringify([{ consumer: "xargs", text: `cat ${outsideDir}/fence.md`, source: "heredoc body" }]),
+	);
+	check(
+		"a compound heredoc without a downstream consumer keeps the body as data (the green control)",
+		(await realBashGate({ input: { command: `{ cat << 'EOF'\nsome text\nEOF\n}` } })).action,
+		"pass",
+	);
+
+	// amendment bundle three: the here-string publication asymmetry under
+	// the substitution floor resolves - the command-attached here-string
+	// publishes its feed before the substitution gate, mirroring the
+	// pipe-fed placement, so the danger re-parse sees that source behind
+	// the floor while the verdict stays the substitution ask
+	check(
+		"a command-attached here-string publishes its feed under a flagged substitution",
+		JSON.stringify((await scan("FOO=$(cat /etc/passwd) xargs <<< 'a$b'")).seamFeeds),
+		JSON.stringify([{ consumer: "xargs", text: "a$b", source: "here-string value" }]),
+	);
+	check(
+		"the substitution ask still floors the flagged here-string call (verdict unchanged)",
+		(await bashGate({ input: { command: "FOO=$(cat /etc/passwd) xargs <<< 'a$b'" } })).action,
+		"ask",
+	);
+
+	// amendment bundle four: the census-precision items - the append
+	// spellings join the write-then-execute residual census (same class,
+	// same rationale, one pin each), the pipe-fed raw-dollar doc claim
+	// corrects to the heredoc and here-string postures with its pass
+	// spelling pinned, and the docs residual naming lands with the
+	// retirement checkpoint
+	check(
+		"the append-redirect write-then-execute variant passes as the pinned residual",
+		(await bashGate({ input: { command: `echo 'cat ${outsideDir}/fence.md' >> ${customTmpDir}/ext52-payload.sh; bash ${customTmpDir}/ext52-payload.sh` } })).action,
+		"pass",
+	);
+	check(
+		"the tee append-flag write-then-execute variant passes as the pinned residual",
+		(await bashGate({ input: { command: `echo 'cat ${outsideDir}/fence.md' | tee -a ${customTmpDir}/ext52-payload.sh > /dev/null; bash ${customTmpDir}/ext52-payload.sh` } })).action,
+		"pass",
+	);
+	check(
+		"a dollar-bearing word with no slash rides the pipe-fed data exemption (the pinned pass spelling)",
+		(await bashGate({ input: { command: "echo 'touch $F' | bash" } })).action,
+		"pass",
+	);
+	check(
+		"a dollar-bearing word with a slash gates on its literal resolution in the pipe-fed posture",
+		(await bashGate({ input: { command: "echo 'touch $HOME/x' | bash" } })).action,
+		"pass",
+	);
+
+	// composed ask: one decision carries the danger class and the scope
+	// evidence together, the escaping candidate preserved, in the
+	// deterministic class-then-scope order
+	{
+		const composed = await realBashGate({ input: { command: `rm -rf ${outsideDir}` } });
+		check("the composed danger-and-scope ask carries one decision", composed.action, "ask");
+		checkContains("the composed ask title names the danger class", composed.title ?? "", "a recursive remove");
+		checkContains("the composed ask title names the scope evidence", composed.title ?? "", outsideDir);
+		check("the composed ask preserves the escaping candidate", composed.grantCandidate, outsideDir);
+		const composedHeadless = await realBashGate({ input: { command: `rm -rf ${outsideDir}` }, hasUI: false });
+		check("the composed headless block carries the candidate for the forward branch", composedHeadless.grantCandidate, outsideDir);
+		checkContains("the composed headless evidence names the danger class first", composedHeadless.askEvidence ?? "", "a recursive remove");
+		checkContains("the composed headless evidence names the scope evidence", composedHeadless.askEvidence ?? "", outsideDir);
+	}
+
+	// headless class split: the recursive-remove class with a candidate
+	// forwards (the decision carries candidate plus evidence so the
+	// factory branch reaches the channel and applies on approval); the
+	// superuser and mode-777 classes block even with a candidate present;
+	// an in-scope danger ask blocks fail-closed with the interactive remedy
+	{
+		const recursiveOnly = await realBashGate({ input: { command: `rm -rf ${outsideDir}` }, hasUI: false });
+		check("the recursive-remove class with a candidate is forwardable", recursiveOnly.grantCandidate, outsideDir);
+		check("the recursive-remove forward carries evidence", typeof recursiveOnly.askEvidence === "string" && recursiveOnly.askEvidence.length > 0, true);
+		const superuserCandidate = await realBashGate({ input: { command: `sudo cat ${outsideDir}/fence.md` }, hasUI: false });
+		check("the superuser class blocks headless even with a candidate", superuserCandidate.action, "block");
+		check("the superuser block carries no candidate (cannot forward)", superuserCandidate.grantCandidate, undefined);
+		checkContains("the superuser block names the class", superuserCandidate.reason ?? "", "a superuser invocation");
+		const modeCandidate = await realBashGate({ input: { command: `chmod 777 ${outsideDir}/fence.md` }, hasUI: false });
+		check("the mode-777 class blocks headless even with a candidate", modeCandidate.action, "block");
+		check("the mode-777 block carries no candidate (cannot forward)", modeCandidate.grantCandidate, undefined);
+		const inScope = await realBashGate({ input: { command: "rm -rf /tmp/pg-ext52/x && echo done" }, hasUI: false });
+		check("an in-scope danger ask blocks fail-closed headless", inScope.action, "block");
+		check("an in-scope danger block carries no candidate", inScope.grantCandidate, undefined);
+		checkContains("the in-scope danger block carries the interactive remedy", inScope.reason ?? "", "run pi interactively");
+		checkContains("the in-scope danger block names the class", inScope.reason ?? "", "a recursive remove");
+	}
+
+	// a danger word behind an early floor names the danger class in the
+	// ask reason (the substitution, bail, and envVector floors return
+	// before the danger branch)
+	checkContains(
+		"the substitution floor reason names the danger class",
+		(await realBashGate({ input: { command: "rm -rf $VAR" } })).title ?? "",
+		"a recursive remove",
+	);
+	checkContains(
+		"the bail floor reason names the danger class",
+		(await realBashGate({ input: { command: "rm -rf /tmp/pg-ext52/x\\" } })).title,
+		"a recursive remove",
+	);
+	checkContains(
+		"the envVector floor reason names the danger class",
+		(await realBashGate({ input: { command: "PATH=/etc/location rm -rf /etc" } })).title,
+		"a recursive remove",
+	);
+
+	// --- EXT-52-2: the ported permission-gate corpus ---------------------
+	// All 89 cases of tests/permission-gate.test.mjs map case for case:
+	// run to pass, exempt to pass, gate to ask, driven end to end through
+	// the decider in real-scope mode (the confined operands resolve
+	// inside the real tmpdir the exemption names). The remapped flips
+	// carry their Decision Log rationale inline; every other verdict is
+	// the port. The retiring suite carried the pure-function verdicts;
+	// these pins are the consolidated contract, red against the unfixed
+	// behavior and green only when the danger branch, the exemption
+	// port, and the retirement all land.
+	const dangerCases = [
+		// --- basic grants (exempt to pass) ---------------------------------
+		["basic confined rm", "rm -rf /tmp/pg-rem/x", "pass"],
+		["-r flag", "rm -r /tmp/a", "pass"],
+		["-R flag", "rm -R /tmp/a", "pass"],
+		["-rfv flag", "rm -rfv /tmp/a", "pass"],
+		["--recursive long flag", "rm --recursive /tmp/a", "pass"],
+		["multiple operands", "rm -rf /tmp/a /tmp/b", "pass"],
+		["literal-prefix glob", "rm -rf /tmp/foo-*", "pass"],
+		["later-component glob", "rm -rf /tmp/x/*", "pass"],
+		["-- separator before operand", "rm -rf -- /tmp/a", "pass"],
+		// FLIP (the rm flag-order gap closure): the AST reads every flag
+		// token in position, so flag-after-operand trips the danger read
+		// and the exemption parses the confined operands it always parsed.
+		["flag after operand (gate regex gap)", "rm /tmp/a -rf", "pass"],
+		// --- standalone gate-blind flag orders: FLIP (the rm flag-order
+		// gap closure) - the AST reads the flags the gate regex missed,
+		// and the confined operands ride the exemption port ---------------
+		["standalone rm --force -r (gate regex gap)", "rm --force -r /tmp/a", "pass"],
+		["standalone rm -f -r (gate regex gap)", "rm -f -r /tmp/a", "pass"],
+		["standalone rm -fr (gate regex gap)", "rm -fr /tmp/a", "pass"],
+		["standalone rm -fR (gate regex gap)", "rm -fR /tmp/a", "pass"],
+		// --- compounds of confined rms stay exempt ------------------------
+		["&& compound of two confined rms", "rm -rf /tmp/a && rm -rf /tmp/b", "pass"],
+		["|| compound of two confined rms", "rm -rf /tmp/a || rm -rf /tmp/b", "pass"],
+		["newline compound of two confined rms", "rm -rf /tmp/a\nrm -rf /tmp/b", "pass"],
+		["semicolon compound without spaces", "rm -rf /tmp/a;rm -rf /tmp/b", "pass"],
+		["piped rm into rm", "rm -rf /tmp/a|rm -rf /tmp/b", "pass"],
+		["trailing &", "rm -rf /tmp/a &", "pass"],
+		["three-segment compound", "rm -rf /tmp/a && rm -rf /tmp/b && rm -rf /tmp/c", "pass"],
+		["compound with flag-order sibling that parses confined", "rm -rf /tmp/a /tmp/b && rm -fR /tmp/c", "pass"],
+		["sibling rm -f -r with confined operand parses exempt", "rm -rf /tmp/a && rm -f -r /tmp/b", "pass"],
+		["sibling rm --force -r with confined operand parses exempt", "rm -rf /tmp/a && rm --force -r /tmp/b", "pass"],
+		// --- DC1: any other companion node refuses the exemption ----------
+		["echo companion", "rm -rf /tmp/a && echo done", "ask"],
+		["ls companion", "rm -rf /tmp/a && ls /tmp", "ask"],
+		["cd companion", "rm -rf /tmp/a && cd /tmp/b", "ask"],
+		["gate-blind flag-order sibling, relative operand", "rm -rf /tmp/x && rm -f -r ./build", "ask"],
+		["gate-blind rm -fr sibling, home operand", "rm -rf /tmp/a && rm -fr ~", "ask"],
+		["non-recursive rm sibling", "rm -rf /tmp/a && rm /tmp/b", "ask"],
+		["xargs rm sibling", "rm -rf /tmp/a && xargs rm -fr /etc", "ask"],
+		["echo piped into xargs rm", "rm -rf /tmp/a && echo /home/victim | xargs rm -fr", "ask"],
+		["dd sibling", "rm -rf /tmp/a && dd if=/dev/zero of=/dev/sda", "ask"],
+		["find -delete sibling", "rm -rf /tmp/a && find /tmp -name x -delete", "ask"],
+		["shred sibling", "rm -rf /tmp/a && shred /home/victim/disk.img", "ask"],
+		["quoted one-word dd companion", "rm -rf /tmp/a && 'dd if=/dev/zero of=/dev/sda'", "ask"],
+		["sudo sibling", "rm -rf /tmp/a && sudo id", "ask"],
+		["chmod 777 sibling", "rm -rf /tmp/a && chmod -R 777 /tmp/b", "ask"],
+		["piped rm into cat", "rm -rf /tmp/a | cat", "ask"],
+		// --- DC4: CR is an ordinary word character, matching bash ---------
+		["CR smuggled into operand before ..", "rm -rf /tmp/x\r../..", "ask"],
+		["CR between segments leaves a relative rm operand", "rm -rf /tmp/a\r rm -rf /tmp/b", "ask"],
+		["CR inside one confined component matches bash", "rm -rf /tmp/a\rb", "pass"],
+		// --- trailing backslash bails (parse health names the class) ------
+		["trailing backslash", "rm -rf /tmp/x\\", "ask"],
+		// --- DC3: symlink shapes ------------------------------------------
+		["bare symlink operand unlinks the link only", "rm -rf /tmp/link", "pass"],
+		["trailing-slash symlink operand dereferences", "rm -rf /tmp/link/", "ask"],
+		["double trailing slash dereferences", "rm -rf /tmp/link//", "ask"],
+		["subpath through planted symlink stays exempt (documented residual)", "rm -rf /tmp/link/sub", "pass"],
+		["trailing slash on a real directory (accepted friction)", "rm -rf /tmp/x/", "ask"],
+		// --- glob edges ----------------------------------------------------
+		["glob glued to literal, leading *", "rm -rf /tmp/*x", "ask"],
+		["bracket glob as first component", "rm -rf /tmp/[a]", "ask"],
+		["brace expansion unmodeled", "rm -rf /tmp/{a,b}", "ask"],
+		// --- normalization edges -------------------------------------------
+		["empty component", "rm -rf /tmp//x", "pass"],
+		["dot component", "rm -rf /tmp/./x", "pass"],
+		["traversal that stays inside /tmp is confined", "rm -rf /tmp/a/../a/b", "pass"],
+		["traversal pops to bare tmp", "rm -rf /tmp/x/../..", "ask"],
+		["traversal above root", "rm -rf /../..", "ask"],
+		["true traversal escape to /etc", "rm -rf /tmp/x/../../etc", "ask"],
+		["traversal out of tmp", "rm -rf /tmp/../etc", "ask"],
+		["bare tmp", "rm -rf /tmp", "ask"],
+		["filesystem root", "rm -rf /", "ask"],
+		// --- operand shapes -------------------------------------------------
+		["-- with path-lookalike operand", "rm -r -- -rf /tmp/x", "ask"],
+		["bare dash operand", "rm -r - /tmp/x", "ask"],
+		["home operand", "rm -rf /tmp/a; rm ~/x", "ask"],
+		["relative operand", "rm -rf ./build", "ask"],
+		// --- substitutions, executors, prefixes, syntax bails ---------------
+		["variable substitution", "rm -rf $VAR", "ask"],
+		["brace variable substitution", "rm -rf ${HOME}", "ask"],
+		["command substitution", "rm -rf $(cat /tmp/list)", "ask"],
+		["backtick substitution", "rm -rf `echo /tmp/a`", "ask"],
+		["env prefix", "env rm -rf /tmp/a", "ask"],
+		["xargs prefix", "xargs rm -rf /tmp/a", "ask"],
+		["escaped name prefix", "\\rm -rf /tmp/a", "ask"],
+		["time prefix", "time rm -rf /tmp/a", "ask"],
+		["uppercase name", "RM -rf /tmp/a", "ask"],
+		["case-mismatched long flag", "rm --RECURSIVE /tmp/a", "ask"],
+		["long flag with value", "rm --recursive=always /tmp/a", "ask"],
+		["quoted operands", 'rm -rf "/tmp/a /tmp/b"', "ask"],
+		["flag glued to quoted operand", 'rm -rf"/tmp/x"', "ask"],
+		["redirect", "rm -rf /tmp/a > /etc/passwd", "ask"],
+		["stderr redirect", "rm -rf /tmp/a 2>&1", "ask"],
+		// FLIP (the subshell leniency, the one new exemption grant): the
+		// grouping shape now parses, and every command node inside classifies
+		// as a confined recursive rm, where the lexical analyzer bailed on
+		// the parentheses.
+		["grouping", "rm -rf /tmp/a && (rm -rf /tmp/b)", "pass"],
+		["comment", "rm -rf /tmp/a # cleanup", "ask"],
+		["unterminated quote", 'rm -rf "/tmp/a', "ask"],
+		// --- other dangerous commands unchanged -----------------------------
+		["sudo alone", "sudo id", "ask"],
+		["chmod 777 alone", "chmod 777 /tmp/f", "ask"],
+		// FLIP (the mention-class pass, the 2026-11-29 23:50 directive): an
+		// unquoted danger shape at an echo data position stops tripping; the
+		// bytes gate through the seam whenever a consumer can receive them.
+		["echo mentioning rm is flagged", "echo rm -rf /tmp/a", "pass"],
+		// --- inert commands unchanged ---------------------------------------
+		["quoted rm mention is inert", 'echo "rm -rf /tmp/a"', "pass"],
+		["plain rm is not gated", "rm /tmp/file", "pass"],
+		["ls is not gated", "ls /tmp", "pass"],
+		["cat is not gated", "cat /tmp/pg-rem/file", "pass"],
+	];
+	check("the ported corpus accounts for all 89 cases", dangerCases.length, 89);
+	for (const [label, command, expected] of dangerCases) {
+		check(`corpus: ${label}`, (await realBashGate({ input: { command } })).action, expected);
+	}
 
 	// heredoc tree-quirk corpus (the GPS correction class)
 	check(
