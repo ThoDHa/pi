@@ -1680,6 +1680,12 @@ function echoArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] {
 /** The tasks CLI verbs the fence family actually uses; any other verb keeps the current extraction (fail-closed per verb). */
 const TASKS_MODELED_VERBS: ReadonlySet<string> = new Set(["log", "report", "edit", "show"]);
 
+/** The tasks CLI flags whose values are data (printed or stored bytes the CLI never opens). */
+const TASKS_DATA_FLAGS: ReadonlySet<string> = new Set(["--digest", "--section"]);
+
+/** The tasks CLI flags whose values are operands (roots and identity paths the CLI resolves). */
+const TASKS_OPERAND_FLAGS: ReadonlySet<string> = new Set(["--dir", "--slug", "--from"]);
+
 /**
  * Argument roles for the tasks CLI (the EXT-52-1 vocabulary), verb-
  * keyed: the taskfile positional stays an operand on every modeled
@@ -1698,8 +1704,6 @@ function tasksArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
 	if (argTokens.length === 0 || !TASKS_MODELED_VERBS.has(argTokens[0].text)) return null;
 	const verb = argTokens[0].text;
 	const roles: ArgExtractionRole[] = argTokens.map(() => ({ extract: true, extraPieces: [], position: null }));
-	const dataFlags: ReadonlySet<string> = new Set(["--digest", "--section"]);
-	const operandFlags: ReadonlySet<string> = new Set(["--dir", "--slug", "--from"]);
 	let pending: "data" | "operand" | null = null;
 	let endOfFlags = false;
 	let positionalIndex = 0;
@@ -1716,12 +1720,12 @@ function tasksArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
 				roles[i].extract = false;
 				continue;
 			}
-			if (dataFlags.has(text)) {
+			if (TASKS_DATA_FLAGS.has(text)) {
 				roles[i].extract = false;
 				pending = "data";
 				continue;
 			}
-			if (operandFlags.has(text)) {
+			if (TASKS_OPERAND_FLAGS.has(text)) {
 				roles[i].extract = false;
 				pending = "operand";
 				continue;
