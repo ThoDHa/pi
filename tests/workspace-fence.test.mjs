@@ -2361,10 +2361,16 @@ try {
 		JSON.stringify((await scan(`printf "logging ${outsideDir}/fence.md:\\n" | tail -1`)).operands),
 		JSON.stringify([`${outsideDir}/fence.md:\\n`]),
 	);
+	// SEMANTIC FLIP (EXT-52-1 green step): the agents-shaped quoted
+	// mention rides an echo argument, and the echo data position extracts
+	// no operands under the role model, superseding the extraction
+	// expectation per the 2026-11-29 23:50 directive recorded in the task
+	// Work Log; the backslash fidelity the pin carried stays covered by
+	// the cat, sed, and redirect-destination pins beside it.
 	check(
-		"scan extracts the backslash-carrying agents-shaped quoted mention",
+		"scan keeps the backslash-carrying agents-shaped quoted mention inert at the echo data position (the EXT-52-1 role-model flip)",
 		JSON.stringify((await scan('echo "see ~/.agents/skills/fence/SKILL.md\\n"')).operands),
-		JSON.stringify(["~/.agents/skills/fence/SKILL.md\\n"]),
+		JSON.stringify([]),
 	);
 	check(
 		"scan collapses a redirect destination's escaped backslash as bash does",
@@ -2386,10 +2392,16 @@ try {
 		JSON.stringify((await scan(`echo x > $"${outsideDir}/capture\\$x.txt"`)).operands),
 		JSON.stringify([`${outsideDir}/capture$x.txt`]),
 	);
+	// SEMANTIC FLIP (EXT-52-1 green step): the translated-string piece
+	// rides an echo argument, and the echo data position extracts no
+	// operands under the role model, superseding the extraction
+	// expectation per the 2026-11-29 23:50 directive recorded in the task
+	// Work Log; the doubled-backslash collapse stays covered by the cat
+	// and redirect-destination pins beside it.
 	check(
-		"scan collapses a doubled backslash in a translated-string piece as bash does",
+		"scan keeps a doubled backslash in a translated-string piece inert at the echo data position (the EXT-52-1 role-model flip)",
 		JSON.stringify((await scan(`echo $"see ${outsideDir}\\\\z.txt"`)).operands),
-		JSON.stringify([`${outsideDir}\\z.txt`]),
+		JSON.stringify([]),
 	);
 	check(
 		"scan keeps single-quoted backslashes literally (unchanged surface)",
@@ -2886,15 +2898,23 @@ try {
 		(await bashGate({ input: { command: "grep '/x/pattern' inside/file.txt" } })).action,
 		"pass",
 	);
+	// GREEN-STEP CORRECTION (EXT-52-1): the red-first pass over-asserted
+	// these expectations across the whole operand list; the contract the
+	// plan Success Criteria state, and the sibling pins in this section
+	// carry (a grep file positional still gates, the -f value keeps
+	// extracting with the file listed), extracts the file positional
+	// while only the pattern value tokens exempt, so the corrected
+	// expectation names the file operand the value exemptions leave
+	// behind.
 	check(
-		"grep -e pattern values extract no operands",
+		"grep -e pattern values extract no operands (the file positional keeps extracting)",
 		JSON.stringify((await scan("grep -e '/x/pattern' -e '/y/pattern' inside/file.txt")).operands),
-		JSON.stringify([]),
+		JSON.stringify(["inside/file.txt"]),
 	);
 	check(
-		"a grep --regexp value is consumed as data",
+		"a grep --regexp value is consumed as data (the file positional keeps extracting)",
 		JSON.stringify((await scan("grep --regexp '/x/pattern' inside/file.txt")).operands),
-		JSON.stringify([]),
+		JSON.stringify(["inside/file.txt"]),
 	);
 	check(
 		"a grep file positional still gates (the pattern exemption stops at the pattern)",
@@ -2922,9 +2942,9 @@ try {
 		"pass",
 	);
 	check(
-		"an rg --regexp value is consumed as data",
+		"an rg --regexp value is consumed as data (the file positional keeps extracting)",
 		JSON.stringify((await scan("rg --regexp '/x/pattern' inside/file.txt")).operands),
-		JSON.stringify([]),
+		JSON.stringify(["inside/file.txt"]),
 	);
 	check(
 		"an rg pattern-file flag value keeps extracting",
@@ -2951,15 +2971,23 @@ try {
 	// the cut and tr closures: cut spec values and tr set arguments are
 	// character specs the tool consumes and never opens, while cut file
 	// positionals keep extracting (cut opens them)
+	// GREEN-STEP CORRECTION (EXT-52-1): the red-first pass over-asserted
+	// these expectations across the whole operand list; the closure the
+	// pin names is the delimiter value tokens (today the bare slash and
+	// the =-joined value extract as garbage operands beside the file),
+	// while the cut file positional keeps extracting per the plan
+	// Success Criteria and the sibling cut file-positional ask pin, so
+	// the corrected expectation names the file operand the spec
+	// exemptions leave behind.
 	check(
-		"a cut separated delimiter value extracts no operand (the slash delimiter over-ask closes)",
+		"a cut separated delimiter value extracts no operand (the slash delimiter over-ask closes; the file positional keeps extracting)",
 		JSON.stringify((await scan("cut -d / -f1 inside/file.txt")).operands),
-		JSON.stringify([]),
+		JSON.stringify(["inside/file.txt"]),
 	);
 	check(
-		"a cut inline long delimiter value extracts no operand",
+		"a cut inline long delimiter value extracts no operand (the file positional keeps extracting)",
 		JSON.stringify((await scan("cut --delimiter=/ -f1 inside/file.txt")).operands),
-		JSON.stringify([]),
+		JSON.stringify(["inside/file.txt"]),
 	);
 	check(
 		"a cut file positional still gates",

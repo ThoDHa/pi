@@ -82,6 +82,10 @@ Board operations run from the project working directory with no cd prefix: a bar
 
 Report bodies ride a file redirect: write the body to an in-scope or temp-subtree file and run `tasks report ... < <body-file>`; the redirect source extracts as the one operand and resolves in scope, so the shape passes headless.
 
+Path references inside data arguments do not ask: a tasks log message positional and the `--digest` and `--section` values are argument bytes the CLI prints or stores and never opens or executes, so a log message or report digest carrying an absolute path passes headless, and the same holds for a path named inside an echo argument. The operand positions keep gating: the taskfile positional, the `--dir`, `--slug`, and `--from` values, and the report body file argument extract as paths, so an out-of-scope board root or report body still asks, and a quoted real-access operand such as `cat "/etc/passwd"` still asks.
+
+The data typing carries a consumer bound: argument bytes piped into a stage that reads stdin as script or as the command line it executes (a shell, an interpreter, su, ssh, eval, or xargs) gate as words from that stream, so `echo /etc/passwd | xargs ls` asks even though the echo argument alone passes.
+
 Filename discovery through an `ls | grep` pipeline trips the substitution bias the moment its result feeds an expansion, so discovery uses literal filenames; a tasks-CLI verb that lists current task filenames is the durable replacement and is flagged to the manager as out-of-territory work (the CLI lives in the dotfiles repo's shell/, outside the fence territory).
 
 ## The forwarded-ask channel

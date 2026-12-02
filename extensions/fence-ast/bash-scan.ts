@@ -62,18 +62,56 @@
  * failure, digest mismatch, expired init budget) rejects so the
  * consumer boundary asks fail-safe.
  *
- * The sed pattern-first skip (the EXT-34 closure): for a command whose
- * head identity is sed, the first positional argument and the value of
- * an expression flag are the edit script, an argument bash never opens,
- * so the walk skips them structurally instead of surfacing a sed range
- * as a garbage absolute path (the EXT-34 field incident). The
- * mechanism is position- and role-based, adapted from GPS's
- * PATTERN_FIRST_COMMANDS (src/access-intent/bash/token-collection.ts)
- * and scoped to sed, the class the driver record names; a script named
- * through -f/--file is a real file read and stays an operand, and file
- * operands after the script keep gating, so the narrowing carries no
- * silent direction. Grep/rg/awk patterns with slashes are the
- * remaining over-ask class, stated in the header residual.
+ * The argument-role model (the EXT-52-1 consolidation): the sed
+ * pattern-first skip (the EXT-34 closure) generalizes into a
+ * per-command role table consulted by the extraction loop, fail-closed
+ * at every level - an unmodeled command extracts exactly as before, an
+ * unlisted verb or flag spelling keeps the current per-token behavior,
+ * and a modeled data position exempts only argument bytes the threat
+ * model proves never reach an open, an exec, or a consumer that
+ * performs either (the corrected bound: the sed script argument is not
+ * shell-executed and not path-extracted, while the sed script write and
+ * read targets stay the documented pre-existing EXT-34 residual, their
+ * modeling captured as deferred work). The v1 vocabulary: sed (ported
+ * verbatim), grep and rg pattern positionals plus -e and --regexp
+ * values (matched text, never opened; -f and --file values are real
+ * file reads and extract; any unlisted flag spelling collapses the
+ * whole command to the current extraction, because a value the table
+ * does not model can be a file the tool opens and positional roles
+ * shift under unmodeled flag accounting), cut -d/-f/-b/-c values and
+ * tr set arguments (character specs the tool consumes; cut file
+ * positionals still extract, and tr reads stdin only, never its argv),
+ * echo arguments (printed bytes, safe under the stream seam below), and
+ * the tasks CLI, verb-keyed (log message and report digest values are
+ * data; the taskfile positional, the --dir value, and the report body
+ * file argument stay operands; an unlisted verb or flag spelling keeps
+ * the current extraction, so drift degrades to an ask). printf, awk,
+ * and git stay unmodeled with the recorded reasons (format synthesis
+ * escapes, interpreter code, subcommand-dependent roles). The
+ * 2026-11-29 23:50 user directive is the acceptance driver: fencing
+ * matches command plus file path, so a path reference in a data-
+ * argument position passes while a real operand position gates. The
+ * pattern over-ask class narrows to awk, printf, and the unmodeled
+ * remainder, stated in the header residual.
+ *
+ * The stdin-script seam extends to pipe-fed and xargs-fed streams
+ * (EXT-52-1): when a pipeline carries a stdin-script identity stage or
+ * an xargs stage (xargs is an argv builder: its stdin words become the
+ * command line it executes), the upstream stages argument text becomes
+ * seam-feed text whose path-like words gate as scope operands, the
+ * same word read the heredoc seam uses, so a data-argument exemption
+ * cannot feed bytes past the gate into a consumer that executes them;
+ * xargs joining the consumer set also closes the heredoc-fed xargs
+ * hole (a body feeding xargs stayed data before, since xargs was not a
+ * script identity). The consumer set stays one vocabulary: xargs rides
+ * the same raw-dollar backstop as the script identities, a benign
+ * dollar toward xargs over-asks (xargs expands nothing), the pinned
+ * tradeoff of the uniform posture. The walk publishes the seam
+ * contract as data: every seam-active text (a heredoc body, a
+ * here-string value, or upstream pipe-fed argument text) lands in the
+ * result's seamFeeds beside the consumer identity that executes it, so
+ * a consumer of the scan re-parses the published text without
+ * re-running the seam analysis.
  */
 
 import { withBashParse, type BashSyntaxNode } from "./bash-parser.ts";
@@ -125,6 +163,28 @@ export interface BashScanResult {
 	 * the substitution ask before this list is consulted.
 	 */
 	boundedSubstitutions?: BoundedSubstitutionSite[];
+	/**
+	 * The seam contract (EXT-52-1): every seam-active text the walk
+	 * consumed, paired with the consumer identity that executes it from
+	 * its stdin. A heredoc body or here-string value under an active
+	 * seam and the upstream argument text of a stage piped toward a
+	 * stdin-script or xargs consumer each land here, so a consumer of
+	 * the scan re-parses the published text instead of re-running the
+	 * seam analysis. Optional like the other provenance fields so suite
+	 * scan injections stay valid; an absent or empty list carries no
+	 * seam feed.
+	 */
+	seamFeeds?: BashSeamFeed[];
+}
+
+/** One seam-active text with the consumer that executes it (the EXT-52-1 seam contract), published so a scan consumer re-parses the text without re-running the seam analysis. */
+export interface BashSeamFeed {
+	/** The consumer identity that executes or consumes the text from its stdin (a stdin-script identity or xargs). */
+	consumer: string;
+	/** The seam-feed text in the consumer's own word form: quote characters dropped and escapes resolved, the words the consumer actually receives. */
+	text: string;
+	/** Which posture carried the text to the consumer's stdin. */
+	source: "heredoc body" | "here-string value" | "pipe-fed argument text";
 }
 
 /** One proven-bounded command-substitution site (EXT-40): the site's inner command gated clean through the walk and its head classifies result-bounded, so the consumer owes the site nothing but the ordinary scope verdict over the inner operands before allowing the outer command. */
@@ -621,12 +681,28 @@ interface ScanAccumulator {
 	boundedSubstitutions: BoundedSubstitutionSite[];
 	/** Start offsets of the proven-bounded substitution nodes. Span offsets, not node identity: the engine hands each child() call a fresh wrapper object, so identity sets never match across traversals. */
 	boundedSiteStarts: Set<number>;
+	/** The seam contract the walk publishes: each seam-active text with its consumer identity and source posture (EXT-52-1). */
+	seamFeeds: BashSeamFeed[];
 }
 
 interface ArgumentToken {
 	node: BashSyntaxNode;
 	text: string;
 	pieces: string[];
+}
+
+/**
+ * One argument token's extraction role under the per-command table
+ * (EXT-52-1): whether the token's own pieces extract through the
+ * generic piece loop, pieces pushed unconditionally by role (the
+ * glued script-file and pattern-file value slices), and the role's
+ * provenance phrase for the token's own extracted pieces when one
+ * exists.
+ */
+interface ArgExtractionRole {
+	extract: boolean;
+	extraPieces: { text: string; position: string }[];
+	position: string | null;
 }
 
 function pushOperand(acc: ScanAccumulator, operand: string, position: string): void {
@@ -875,11 +951,17 @@ function executorPayloadPieces(text: string): string[] {
 }
 
 /**
- * Whether an identity consumes stdin as a script: the shell family
- * reads its script from stdin when run without arguments, su spawns a
- * shell, ssh runs the remote shell on stdin, eval executes the
- * command line its arguments join, and the interpreters read stdin as
- * their script when given no script argument. exec is not carried
+ * Whether an identity consumes stdin as a script or as the command
+ * line it executes: the shell family reads its script from stdin when
+ * run without arguments, su spawns a shell, ssh runs the remote shell
+ * on stdin, eval executes the command line its arguments join, and the
+ * interpreters read stdin as their script when given no script
+ * argument. xargs joins the set (EXT-52-1): it is an argv builder, not
+ * a script consumer, but its stdin words become the command line it
+ * executes, so the same word gate applies; it rides the raw-dollar
+ * backstop with the rest of the set (xargs expands nothing, so a
+ * benign dollar toward xargs over-asks, the pinned tradeoff of the
+ * uniform consumer vocabulary). exec is not carried
  * here: its membership is argument-sensitive and lives in
  * commandCarriesStdinScriptIdentity.
  */
@@ -889,6 +971,7 @@ const STDIN_SCRIPT_IDENTITIES: ReadonlySet<string> = new Set([
 	"ssh",
 	"eval",
 	...Object.keys(INTERPRETER_PAYLOAD_FLAG_TESTS),
+	"xargs",
 ]);
 
 /**
@@ -899,8 +982,9 @@ const STDIN_SCRIPT_IDENTITIES: ReadonlySet<string> = new Set([
 const ARGUMENT_POSITION = "a command argument";
 
 /**
- * Push the path-like words of one stdin-script text (a heredoc body
- * or a here-string value handed to such a consumer) as operands,
+ * Push the path-like words of one stdin-script text (a heredoc body, a
+ * here-string value handed to such a consumer, or the upstream
+ * argument text of a stage piped toward one) as operands,
  * deduped in walk order, naming the seam's activating consumer (the
  * position-independent seam's first stdin-script identity, head or
  * not; EXT-37: the seam source is the trigger provenance).
@@ -912,15 +996,44 @@ function pushStdinScriptPieces(text: string, acc: ScanAccumulator, position: str
 }
 
 /**
- * Consume one seam-active stdin-script text (a heredoc body or a
- * here-string value): raw dollars or backticks bias to substitution
- * (the executor corner's backstop, the kind named for the ask's
- * expansion kinds), otherwise the path-like words extract as operands
- * named by the position string (EXT-37: the seam source is the
- * trigger provenance). Already-flagged substitution short-circuits so
- * extraction never runs behind an ask the walk has already raised.
+ * The seam-feed publication form: the text run through the consumer's
+ * word split (quote characters dropped, escapes resolved) and
+ * re-joined, so the published text is the bytes the consumer actually
+ * receives rather than the source spelling that carried them (a
+ * raw_string's quotes, a heredoc body's trailing newline).
  */
-function consumeStdinScriptText(text: string, acc: ScanAccumulator, position: string): void {
+function seamFeedText(text: string): string {
+	return executorPayloadPieces(text).join(" ");
+}
+
+/**
+ * The provenance phrase for one seam feed: the source posture and the
+ * activating consumer. xargs consumes stdin words as the command line
+ * it builds, not as a script, so its phrase says command line; the
+ * script identities read stdin as script text and say script.
+ */
+function seamSourcePosition(source: BashSeamFeed["source"], consumer: string): string {
+	const ride = consumer === "xargs" ? "as its stdin command line" : "as its stdin script";
+	if (source === "heredoc body") return `a heredoc body fed to ${consumer} ${ride}`;
+	if (source === "here-string value") return `a here-string fed to ${consumer} ${ride}`;
+	return `argument text piped to ${consumer} ${ride}`;
+}
+
+/**
+ * Consume one seam-active stdin-script text (a heredoc body, a
+ * here-string value, or upstream pipe-fed argument text): the feed
+ * publishes to the seam contract first (the publication is data for
+ * the scan consumer, not extraction, so it lands even under an
+ * already-flagged substitution); raw dollars or backticks bias to
+ * substitution (the executor corner's backstop, the kind named for the
+ * ask's expansion kinds), otherwise the path-like words extract as
+ * operands named by the position string (EXT-37: the seam source is
+ * the trigger provenance). Already-flagged substitution short-circuits
+ * extraction so it never runs behind an ask the walk has already
+ * raised.
+ */
+function consumeStdinScriptText(text: string, acc: ScanAccumulator, position: string, consumer: string, source: BashSeamFeed["source"]): void {
+	acc.seamFeeds.push({ consumer, text: seamFeedText(text), source });
 	if (acc.substitution) return;
 	if (bashSubstitutionChars.test(text)) {
 		acc.substitution = true;
@@ -1339,8 +1452,8 @@ function executorShapeInTokens(tokens: string[]): { any: boolean; shell: boolean
  * direction (GPS leans on an existence probe this fence does not
  * have), so -i consumes nothing here.
  */
-function sedArgRoles(argTokens: ArgumentToken[]): { extract: boolean; extraPieces: string[]; position: string | null }[] {
-	const roles = argTokens.map(() => ({ extract: true, extraPieces: [] as string[], position: null as string | null }));
+function sedArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] {
+	const roles: ArgExtractionRole[] = argTokens.map(() => ({ extract: true, extraPieces: [], position: null }));
 	let explicitScript = false;
 	let scriptPositionalSkipped = false;
 	let endOfFlags = false;
@@ -1374,7 +1487,7 @@ function sedArgRoles(argTokens: ArgumentToken[]): { extract: boolean; extraPiece
 			if (SED_INLINE_EXPRESSION.test(text) || SED_INLINE_FILE.test(text)) {
 				roles[i].extract = false;
 				explicitScript = true;
-				if (SED_INLINE_FILE.test(text)) roles[i].extraPieces.push(text.slice("--file=".length));
+				if (SED_INLINE_FILE.test(text)) roles[i].extraPieces.push({ text: text.slice("--file=".length), position: SED_SCRIPT_FILE_POSITION });
 				continue;
 			}
 			if (!text.startsWith("--") && text.length > 2) {
@@ -1387,7 +1500,7 @@ function sedArgRoles(argTokens: ArgumentToken[]): { extract: boolean; extraPiece
 				if (first2 === "-f") {
 					roles[i].extract = false;
 					explicitScript = true;
-					roles[i].extraPieces.push(text.slice(2));
+					roles[i].extraPieces.push({ text: text.slice(2), position: SED_SCRIPT_FILE_POSITION });
 					continue;
 				}
 			}
@@ -1402,6 +1515,250 @@ function sedArgRoles(argTokens: ArgumentToken[]): { extract: boolean; extraPiece
 		}
 	}
 	return roles;
+}
+
+/** The provenance phrase for a grep or rg pattern-file flag value (a real file read). */
+const GREP_PATTERN_FILE_POSITION = "a pattern-file flag value";
+
+/**
+ * Argument roles for grep and rg (the EXT-52-1 vocabulary): the first
+ * positional (absent -e/--regexp/-f/--file) is the pattern, matched
+ * against gated contents and never opened, executed, or re-emitted, so
+ * it extracts nothing; every later positional is a file operand and
+ * extracts; -e and --regexp values are pattern data and extract
+ * nothing; -f and --file values are real file reads and extract with
+ * the pattern-file phrase. Fail-closed: any unlisted flag spelling
+ * collapses the whole command to the current extraction (null),
+ * because a value this table does not model can be a file the tool
+ * opens (the --exclude-from class) and positional roles shift under
+ * flag accounting the table does not carry.
+ */
+function grepArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
+	const roles: ArgExtractionRole[] = argTokens.map(() => ({ extract: true, extraPieces: [], position: null }));
+	let patternSeen = false;
+	let pending: "pattern" | "file" | null = null;
+	let endOfFlags = false;
+	for (let i = 0; i < argTokens.length; i++) {
+		const text = argTokens[i].text;
+		if (pending !== null) {
+			roles[i].extract = pending === "file";
+			if (pending === "file") roles[i].position = GREP_PATTERN_FILE_POSITION;
+			pending = null;
+			continue;
+		}
+		if (!endOfFlags && text.length > 1 && text.startsWith("-")) {
+			if (text === "--") {
+				endOfFlags = true;
+				roles[i].extract = false;
+				continue;
+			}
+			if (text === "-e" || text === "--regexp") {
+				roles[i].extract = false;
+				patternSeen = true;
+				pending = "pattern";
+				continue;
+			}
+			if (text === "-f" || text === "--file") {
+				roles[i].extract = false;
+				patternSeen = true;
+				pending = "file";
+				continue;
+			}
+			if (text.startsWith("--regexp=")) {
+				roles[i].extract = false;
+				patternSeen = true;
+				continue;
+			}
+			if (text.startsWith("--file=")) {
+				roles[i].extract = false;
+				patternSeen = true;
+				roles[i].extraPieces.push({ text: text.slice("--file=".length), position: GREP_PATTERN_FILE_POSITION });
+				continue;
+			}
+			if (!text.startsWith("--") && text.length > 2) {
+				if (text[1] === "e") {
+					roles[i].extract = false;
+					patternSeen = true;
+					continue;
+				}
+				if (text[1] === "f") {
+					roles[i].extract = false;
+					patternSeen = true;
+					roles[i].extraPieces.push({ text: text.slice(2), position: GREP_PATTERN_FILE_POSITION });
+					continue;
+				}
+			}
+			return null;
+		}
+		if (!patternSeen) {
+			roles[i].extract = false;
+			patternSeen = true;
+		}
+	}
+	return roles;
+}
+
+/** cut's spec-carrying short flags: their values are character specs the tool consumes and never opens. */
+const CUT_SPEC_FLAGS: ReadonlySet<string> = new Set(["-d", "-f", "-b", "-c"]);
+
+/** cut's spec-carrying long flags: required-argument forms whose values are character specs. */
+const CUT_SPEC_LONG_FLAGS: ReadonlySet<string> = new Set(["--delimiter", "--fields", "--bytes", "--characters"]);
+
+/**
+ * Argument roles for cut (the EXT-52-1 vocabulary): -d/-f/-b/-c values
+ * (separated, glued, and =-joined long forms included) are character
+ * specs the tool consumes and never opens, so they extract nothing;
+ * every positional is a file operand and extracts (cut opens its file
+ * arguments). No collapse on unlisted flags: cut's positional role
+ * never shifts (every positional opens regardless of flag accounting),
+ * so an unlisted flag token keeps the current per-token extraction.
+ */
+function cutArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] {
+	const roles: ArgExtractionRole[] = argTokens.map(() => ({ extract: true, extraPieces: [], position: null }));
+	let pending = false;
+	let endOfFlags = false;
+	for (let i = 0; i < argTokens.length; i++) {
+		const text = argTokens[i].text;
+		if (pending) {
+			roles[i].extract = false;
+			pending = false;
+			continue;
+		}
+		if (!endOfFlags && text.length > 1 && text.startsWith("-")) {
+			if (text === "--") {
+				endOfFlags = true;
+				roles[i].extract = false;
+				continue;
+			}
+			if (CUT_SPEC_FLAGS.has(text) || CUT_SPEC_LONG_FLAGS.has(text)) {
+				roles[i].extract = false;
+				pending = true;
+				continue;
+			}
+			if (text.startsWith("--")) {
+				for (const longFlag of CUT_SPEC_LONG_FLAGS) {
+					if (text.startsWith(`${longFlag}=`)) {
+						roles[i].extract = false;
+						break;
+					}
+				}
+				continue;
+			}
+			if (text.length > 2 && CUT_SPEC_FLAGS.has(text.slice(0, 2))) roles[i].extract = false;
+			continue;
+		}
+	}
+	return roles;
+}
+
+/**
+ * Argument roles for tr (the EXT-52-1 vocabulary): tr reads stdin only
+ * and never opens an argument, so every positional is a character set
+ * that extracts nothing; its flag surface is bare letters and valueless
+ * long forms (complement, delete, squeeze, truncate), so flag tokens
+ * carry nothing to extract either. The proof is flag-independent: no
+ * tr spelling opens or executes an argument, so the table does not
+ * collapse on unlisted flags.
+ */
+function trArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] {
+	return argTokens.map(() => ({ extract: false, extraPieces: [], position: null }));
+}
+
+/**
+ * Argument roles for echo (the EXT-52-1 vocabulary, the acceptance
+ * driver's data command): every argument is printed bytes, an argument
+ * bash never opens and never executes, so the whole table exempts. The
+ * proof is flag-independent (echo cannot open or execute any argument
+ * under any flag spelling), and the stream seam re-gates the bytes
+ * whenever a script consumer or xargs can receive them, so the
+ * exemption opens no access path.
+ */
+function echoArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] {
+	return argTokens.map(() => ({ extract: false, extraPieces: [], position: null }));
+}
+
+/** The tasks CLI verbs the fence family actually uses; any other verb keeps the current extraction (fail-closed per verb). */
+const TASKS_MODELED_VERBS: ReadonlySet<string> = new Set(["log", "report", "edit", "show"]);
+
+/**
+ * Argument roles for the tasks CLI (the EXT-52-1 vocabulary), verb-
+ * keyed: the taskfile positional stays an operand on every modeled
+ * verb; log message positionals are data (the board-write idiom the
+ * acceptance driver names); report positionals after the taskfile are
+ * body file arguments and stay operands; edit and show carry no
+ * message argument, so extra positionals keep extracting (fail-
+ * closed). --dir, --slug, and --from values stay operands; --digest
+ * and --section values are data. Fail-closed: an unlisted verb
+ * collapses the command (null), and an unlisted flag spelling
+ * collapses the command (null), because positional roles shift under
+ * flag accounting the table does not carry and an unconsumed value
+ * would read as a message positional.
+ */
+function tasksArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
+	if (argTokens.length === 0 || !TASKS_MODELED_VERBS.has(argTokens[0].text)) return null;
+	const verb = argTokens[0].text;
+	const roles: ArgExtractionRole[] = argTokens.map(() => ({ extract: true, extraPieces: [], position: null }));
+	const dataFlags: ReadonlySet<string> = new Set(["--digest", "--section"]);
+	const operandFlags: ReadonlySet<string> = new Set(["--dir", "--slug", "--from"]);
+	let pending: "data" | "operand" | null = null;
+	let endOfFlags = false;
+	let positionalIndex = 0;
+	for (let i = 1; i < argTokens.length; i++) {
+		const text = argTokens[i].text;
+		if (pending !== null) {
+			roles[i].extract = pending === "operand";
+			pending = null;
+			continue;
+		}
+		if (!endOfFlags && text.length > 1 && text.startsWith("-")) {
+			if (text === "--") {
+				endOfFlags = true;
+				roles[i].extract = false;
+				continue;
+			}
+			if (dataFlags.has(text)) {
+				roles[i].extract = false;
+				pending = "data";
+				continue;
+			}
+			if (operandFlags.has(text)) {
+				roles[i].extract = false;
+				pending = "operand";
+				continue;
+			}
+			if (text.startsWith("--")) {
+				const inline = /^(--(?:digest|section|dir|slug|from)=)(.*)$/.exec(text);
+				if (inline === null) return null;
+				roles[i].extract = inline[1].startsWith("--dir=") || inline[1].startsWith("--slug=") || inline[1].startsWith("--from=");
+				continue;
+			}
+			return null;
+		}
+		if (positionalIndex === 0) {
+			positionalIndex = 1;
+			continue;
+		}
+		if (verb === "log") roles[i].extract = false;
+	}
+	return roles;
+}
+
+/**
+ * The per-command argument-role table (EXT-52-1): the sed closure
+ * generalized. Returns one role per argument token for a modeled
+ * command, or null for an unmodeled command, the fail-closed fallback:
+ * null keeps the current all-path-like-text extraction unchanged.
+ * Every entry carries its threat-model proof in its own doc comment;
+ * the dispatch-level default is the proof for the unmodeled remainder.
+ */
+function commandArgRoles(identity: string, argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
+	if (identity === "sed") return sedArgRoles(argTokens);
+	if (identity === "grep" || identity === "rg") return grepArgRoles(argTokens);
+	if (identity === "cut") return cutArgRoles(argTokens);
+	if (identity === "tr") return trArgRoles(argTokens);
+	if (identity === "echo") return echoArgRoles(argTokens);
+	if (identity === "tasks") return tasksArgRoles(argTokens);
+	return null;
 }
 
 /**
@@ -1454,7 +1811,7 @@ function detectCdTarget(pieces: string[], acc: ScanAccumulator): void {
  * script text wherever it actually lands, and extracts with the
  * raw-dollar backstop exactly as an own-identity value does.
  */
-function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: string, seamFeeds: string | null = null): void {
+function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: string, seamFeeds: string | null = null, pipeConsumer: string | null = null): void {
 	const nameText = commandNameText(node);
 	const identity = bashExecutorTokenIdentity(nameText);
 	const argTokens: ArgumentToken[] = [];
@@ -1484,6 +1841,20 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 		}
 	}
 	const tokenTexts = [nameText, ...argTokens.map((token) => token.text)];
+
+	// The pipe-fed seam contract publishes before the substitution gate:
+	// the publication is data for the scan consumer, not extraction, so
+	// the feed text lands even when the call already floors to the
+	// substitution ask (the published text is what lets a consumer name
+	// a danger class behind that floor without re-running the seam
+	// analysis).
+	if (pipeConsumer !== null && argTokens.length > 0) {
+		acc.seamFeeds.push({
+			consumer: pipeConsumer,
+			text: seamFeedText(argTokens.map((token) => token.node.text).join(" ")),
+			source: "pipe-fed argument text",
+		});
+	}
 
 	for (const assignment of assignments) scanAssignment(assignment, acc, false);
 
@@ -1534,7 +1905,7 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 		for (let i = 0; i < herestring.childCount; i++) {
 			const value = herestring.child(i);
 			if (value && ARG_NODE_TYPES.has(value.type)) {
-				consumeStdinScriptText(value.text, acc, `a here-string fed to ${seamIdentity} as its stdin script`);
+				consumeStdinScriptText(value.text, acc, seamSourcePosition("here-string value", seamIdentity), seamIdentity, "here-string value");
 			}
 		}
 	}
@@ -1542,10 +1913,10 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 	const cdPieces = [nameText, ...argTokens.flatMap((token) => token.pieces)];
 	detectCdTarget(cdPieces, acc);
 
-	const roles = identity === "sed" ? sedArgRoles(argTokens) : null;
+	const roles = commandArgRoles(identity, argTokens);
 	for (let i = 0; i < argTokens.length; i++) {
 		if (roles && !roles[i].extract) {
-			for (const piece of roles[i].extraPieces) pushOperand(acc, piece, SED_SCRIPT_FILE_POSITION);
+			for (const extra of roles[i].extraPieces) pushOperand(acc, extra.text, extra.position);
 			continue;
 		}
 		const position =
@@ -1563,6 +1934,15 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 		}
 	}
 	for (const assignment of assignments) scanAssignment(assignment, acc, true);
+
+	// The pipe-fed seam gate runs after the role table: a modeled data
+	// position exempts the ordinary extraction, but the same argument
+	// bytes gate here as seam-feed words whenever a downstream stage can
+	// receive them, the same word read the heredoc seam uses.
+	if (pipeConsumer !== null) {
+		const pipePosition = seamSourcePosition("pipe-fed argument text", pipeConsumer);
+		for (const token of argTokens) pushStdinScriptPieces(token.node.text, acc, pipePosition);
+	}
 }
 
 /**
@@ -1620,7 +2000,7 @@ function handleFileRedirect(node: BashSyntaxNode, acc: ScanAccumulator): void {
  * appears inside a pipeline stage (the grammar hangs heredocs under
  * redirected_statement), so heredoc postures are unaffected here.
  */
-function handlePipeline(node: BashSyntaxNode, acc: ScanAccumulator, source: string, seamFeeds: string | null): void {
+function handlePipeline(node: BashSyntaxNode, acc: ScanAccumulator, source: string, seamFeeds: string | null, pipeConsumer: string | null = null): void {
 	let herestringSeen = false;
 	let consumerIdentity: string | null = null;
 	for (let i = 0; i < node.childCount; i++) {
@@ -1633,11 +2013,27 @@ function handlePipeline(node: BashSyntaxNode, acc: ScanAccumulator, source: stri
 		}
 	}
 	const pipelineSeam = seamFeeds ?? (herestringSeen && consumerIdentity !== null ? consumerIdentity : null);
+	// The pipe-fed seam: each stage's argument bytes feed the nearest
+	// downstream stage carrying a consumer identity (a stdin-script
+	// identity or xargs, compound bearers descended), or the consumer the
+	// enclosing walk piped in when the pipeline ends without one, so
+	// upstream argument text gates wherever a downstream stage can
+	// execute or argv-build it. A consumer stage's own arguments feed
+	// only consumers after it, never itself.
+	const feedConsumers: (string | null)[] = new Array(node.childCount).fill(null);
+	let downstreamConsumer = pipeConsumer;
+	for (let i = node.childCount - 1; i >= 0; i--) {
+		feedConsumers[i] = downstreamConsumer;
+		const stage = node.child(i);
+		if (!stage) continue;
+		const bearer = streamFindCarrier(stage, commandCarriesStdinScriptIdentityGuarded);
+		if (bearer !== null) downstreamConsumer = commandCarriesStdinScriptIdentity(bearer);
+	}
 	for (let i = 0; i < node.childCount; i++) {
 		const stage = node.child(i);
 		if (!stage) continue;
-		if (stage.type === "command") handleCommand(stage, acc, source, pipelineSeam);
-		else walkNode(stage, acc, source, pipelineSeam);
+		if (stage.type === "command") handleCommand(stage, acc, source, pipelineSeam, feedConsumers[i]);
+		else walkNode(stage, acc, source, pipelineSeam, feedConsumers[i]);
 	}
 }
 
@@ -1834,7 +2230,7 @@ function statementActivatesStdinScriptSeam(node: BashSyntaxNode, heredocRedirect
  * payload under substitution stays behind the substitution ask with
  * operands empty.
  */
-function handleRedirectedStatement(node: BashSyntaxNode, acc: ScanAccumulator, source: string, seamFeeds: string | null = null): void {
+function handleRedirectedStatement(node: BashSyntaxNode, acc: ScanAccumulator, source: string, seamFeeds: string | null = null, pipeConsumer: string | null = null): void {
 	const heredocRedirects: BashSyntaxNode[] = [];
 	const herestringRedirects: BashSyntaxNode[] = [];
 	for (let i = 0; i < node.childCount; i++) {
@@ -1848,7 +2244,7 @@ function handleRedirectedStatement(node: BashSyntaxNode, acc: ScanAccumulator, s
 			herestringRedirects.push(child);
 			continue;
 		}
-		walkNode(child, acc, source, seamFeeds);
+		walkNode(child, acc, source, seamFeeds, pipeConsumer);
 	}
 	const statementSeam = statementActivatesStdinScriptSeam(node, heredocRedirects);
 	if (statementSeam !== null) {
@@ -1857,14 +2253,14 @@ function handleRedirectedStatement(node: BashSyntaxNode, acc: ScanAccumulator, s
 				const child = redirect.child(i);
 				if (!child) continue;
 				if (child.type === "heredoc_body") {
-					consumeStdinScriptText(child.text, acc, `a heredoc body fed to ${statementSeam} as its stdin script`);
+					consumeStdinScriptText(child.text, acc, seamSourcePosition("heredoc body", statementSeam), statementSeam, "heredoc body");
 				} else {
-					walkNode(child, acc, source);
+					walkNode(child, acc, source, null, pipeConsumer);
 				}
 			}
 		}
 	} else {
-		for (const redirect of heredocRedirects) walkNode(redirect, acc, source);
+		for (const redirect of heredocRedirects) walkNode(redirect, acc, source, null, pipeConsumer);
 	}
 	if (statementSeam !== null || seamFeeds !== null) {
 		const origin = statementSeam ?? seamFeeds;
@@ -1872,20 +2268,20 @@ function handleRedirectedStatement(node: BashSyntaxNode, acc: ScanAccumulator, s
 			for (let i = 0; i < redirect.childCount; i++) {
 				const value = redirect.child(i);
 				if (value && ARG_NODE_TYPES.has(value.type)) {
-					consumeStdinScriptText(value.text, acc, `a here-string fed to ${origin} as its stdin script`);
+					consumeStdinScriptText(value.text, acc, seamSourcePosition("here-string value", origin), origin, "here-string value");
 				}
 			}
 		}
 	} else {
-		for (const redirect of herestringRedirects) walkNode(redirect, acc, source);
+		for (const redirect of herestringRedirects) walkNode(redirect, acc, source, null, pipeConsumer);
 	}
 }
 
-function walkNode(node: BashSyntaxNode, acc: ScanAccumulator, source: string, seamFeeds: string | null = null): void {
+function walkNode(node: BashSyntaxNode, acc: ScanAccumulator, source: string, seamFeeds: string | null = null, pipeConsumer: string | null = null): void {
 	if (SKIP_SUBTREE_TYPES.has(node.type)) return;
 	if (node.type === "heredoc_body") return;
 	if (node.type === "redirected_statement") {
-		handleRedirectedStatement(node, acc, source, seamFeeds);
+		handleRedirectedStatement(node, acc, source, seamFeeds, pipeConsumer);
 		return;
 	}
 	if (node.type === "file_redirect") {
@@ -1893,11 +2289,11 @@ function walkNode(node: BashSyntaxNode, acc: ScanAccumulator, source: string, se
 		return;
 	}
 	if (node.type === "command") {
-		handleCommand(node, acc, source, seamFeeds);
+		handleCommand(node, acc, source, seamFeeds, pipeConsumer);
 		return;
 	}
 	if (node.type === "pipeline") {
-		handlePipeline(node, acc, source, seamFeeds);
+		handlePipeline(node, acc, source, seamFeeds, pipeConsumer);
 		return;
 	}
 	if (node.type === "variable_assignment") {
@@ -1922,7 +2318,7 @@ function walkNode(node: BashSyntaxNode, acc: ScanAccumulator, source: string, se
 	}
 	for (let i = 0; i < node.childCount; i++) {
 		const child = node.child(i);
-		if (child) walkNode(child, acc, source, seamFeeds);
+		if (child) walkNode(child, acc, source, seamFeeds, pipeConsumer);
 	}
 }
 
@@ -1973,6 +2369,7 @@ function walkTree(rootNode: BashSyntaxNode, source: string): ScanAccumulator {
 		seen: new Set<string>(),
 		boundedSubstitutions: [],
 		boundedSiteStarts: new Set<number>(),
+		seamFeeds: [],
 	};
 	flagExpansionSites(rootNode, acc, source);
 	walkNode(rootNode, acc, source);
@@ -2028,7 +2425,7 @@ export async function runBashScan(command: string): Promise<BashScanResult> {
  */
 function withProvenance(
 	acc: ScanAccumulator,
-	shape: Omit<BashScanResult, "operandPositions" | "substitutionKinds" | "boundedSubstitutions">,
+	shape: Omit<BashScanResult, "operandPositions" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds">,
 ): BashScanResult {
-	return { ...shape, operandPositions: acc.operandPositions, substitutionKinds: acc.substitutionKinds, boundedSubstitutions: acc.boundedSubstitutions };
+	return { ...shape, operandPositions: acc.operandPositions, substitutionKinds: acc.substitutionKinds, boundedSubstitutions: acc.boundedSubstitutions, seamFeeds: acc.seamFeeds };
 }
