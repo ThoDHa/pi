@@ -3286,6 +3286,50 @@ try {
 	check("a chmod filename carrying 777 passes (the mode-positional flip)", (await realBashGate({ input: { command: "chmod 644 file777" } })).action, "pass");
 	check("a subshell-wrapped confined rm passes (the pinned leniency)", (await realBashGate({ input: { command: "(rm -rf /tmp/pg-ext52/x)" } })).action, "pass");
 
+	// the argv-executing wrapper class closes (the review round F1 fix):
+	// the look-through set gains the diagnostics and session wrappers
+	// whose arguments execute as argv (strace, ltrace, watch, setsid,
+	// stdbuf, script, perf, valgrind, gdb, chroot) plus the parallel and
+	// xe argv builders the seam already models, so a danger identity
+	// riding a wrapped argv asks where the retired gate raw text asked.
+	// The four dispatch pins come first; the remaining members pin one
+	// ask spelling each so a dropped set member fails the suite.
+	check("a strace-wrapped sudo asks", (await realBashGate({ input: { command: "strace sudo id" } })).action, "ask");
+	check("a watch-wrapped chmod 777 over an in-scope operand asks", (await realBashGate({ input: { command: "watch chmod 777 /tmp/pg-ext52/x" } })).action, "ask");
+	check("a setsid-wrapped recursive rm over a confined operand asks", (await realBashGate({ input: { command: "setsid rm -rf /tmp/pg-ext52/x" } })).action, "ask");
+	check("a nested wrapper look-through asks", (await realBashGate({ input: { command: "watch strace sudo id" } })).action, "ask");
+	check("a watch-wrapped recursive rm over an in-scope operand asks (no danger-ask laundering)", (await realBashGate({ input: { command: "watch rm -rf /tmp/pg-ext52/x" } })).action, "ask");
+	check("an ltrace-wrapped sudo asks", (await realBashGate({ input: { command: "ltrace sudo id" } })).action, "ask");
+	check("a stdbuf-wrapped sudo asks", (await realBashGate({ input: { command: "stdbuf -oL sudo id" } })).action, "ask");
+	check("a script-wrapped sudo asks", (await realBashGate({ input: { command: "script -c sudo id /dev/null" } })).action, "ask");
+	check("a perf-wrapped sudo asks", (await realBashGate({ input: { command: "perf stat sudo id" } })).action, "ask");
+	check("a valgrind-wrapped sudo asks", (await realBashGate({ input: { command: "valgrind sudo id" } })).action, "ask");
+	check("a gdb-wrapped sudo asks", (await realBashGate({ input: { command: "gdb sudo id" } })).action, "ask");
+	check("a chroot-wrapped sudo asks", (await realBashGate({ input: { command: "chroot /tmp/pg sudo id" } })).action, "ask");
+	check("a parallel-wrapped sudo asks (the argv builder joins the wrapper class)", (await realBashGate({ input: { command: "parallel sudo id" } })).action, "ask");
+	check("an xe-wrapped recursive rm asks", (await realBashGate({ input: { command: "xe rm -rf /tmp/pg-ext52/x" } })).action, "ask");
+	check(
+		"scan publishes the superuser class through a strace-wrapped sudo",
+		JSON.stringify((await scan("strace sudo id")).dangerClasses),
+		JSON.stringify(["a superuser invocation"]),
+	);
+	check(
+		"scan publishes the recursive-remove class through a setsid-wrapped rm",
+		JSON.stringify((await scan("setsid rm -rf /tmp/pg-ext52/x")).dangerClasses),
+		JSON.stringify(["a recursive remove"]),
+	);
+	check(
+		"scan publishes the mode-777 class through a watch-wrapped chmod",
+		JSON.stringify((await scan("watch chmod 777 /tmp/f")).dangerClasses),
+		JSON.stringify(["a mode-777 permission change"]),
+	);
+	check(
+		"scan keeps an echo mention of a wrapper member class-free (the mention boundary survives the extension)",
+		JSON.stringify((await scan("echo strace sudo id")).dangerClasses),
+		JSON.stringify([]),
+	);
+	check("an echo mention of a wrapper member passes the decider", (await realBashGate({ input: { command: "echo strace sudo id" } })).action, "pass");
+
 	// nested danger shapes trip through the bounded recursive re-parse
 	check("a danger shape inside an executor payload asks", (await realBashGate({ input: { command: "bash -c 'rm -rf /etc'" } })).action, "ask");
 	check(

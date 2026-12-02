@@ -1940,39 +1940,13 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 		if (call.approved) return { action: "pass" };
 		return { action: "block", reason: denyReason };
 	}
-	const operandPositions = scan.operandPositions ?? {};
-	// The EXT-40 bounded-substitution allowance: each proven site's inner
-	// operands gate through the same verdict core as the outer command's,
-	// before it, so an out-of-scope inner operand asks with its own
-	// extraction provenance and the allowance never bypasses scope.
-	for (const site of scan.boundedSubstitutions ?? []) {
-		const sitePositions = site.operandPositions ?? {};
-		for (const operand of site.operands) {
-			const innerVerdict = bashOperandVerdict(
-				operand,
-				call.sessionCwd,
-				call.allowedRoots,
-				home,
-				effectiveSeal,
-				sitePositions[operand] ?? "a command argument",
-			);
-			if (innerVerdict.scope === "ask") {
-				return assembleGateDecision(call.toolName, innerVerdict, call.hasUI, call.approved);
-			}
-		}
-	}
-	for (const operand of scan.operands) {
-		const verdict = bashOperandVerdict(
-			operand,
-			call.sessionCwd,
-			call.allowedRoots,
-			home,
-			effectiveSeal,
-			operandPositions[operand] ?? "a command argument",
-		);
-		if (verdict.scope === "ask") {
-			return assembleGateDecision(call.toolName, verdict, call.hasUI, call.approved);
-		}
+	// The EXT-40 bounded-substitution allowance and the outer operand
+	// loop share one walk (firstBashScopeAsk), so the danger branch's
+	// composed ask and the plain decision path can never diverge on which
+	// operand asks first or on the candidate the grant ledger keys from.
+	const scopeAsk = firstBashScopeAsk(scan, call, home, effectiveSeal);
+	if (scopeAsk !== null) {
+		return assembleGateDecision(call.toolName, scopeAsk, call.hasUI, call.approved);
 	}
 	return { action: "pass" };
 }

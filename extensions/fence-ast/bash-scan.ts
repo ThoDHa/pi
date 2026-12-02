@@ -235,14 +235,18 @@ export interface BashScanResult {
 	dangerClasses?: string[];
 	/**
 	 * The confined-rm exemption verdict (EXT-52-2): true when every
-	 * command node in the tree, including nodes inside recursively
-	 * re-parsed payloads and seam feeds, classifies as a plain recursive
+	 * command node in the top-level tree classifies as a plain recursive
 	 * rm whose operands are absolute, unquoted, and lexically
 	 * /tmp-confined, and no refusing shape exists (substitution, parse
 	 * error, executor, interposition, deferred-execution vector, comment,
-	 * or a redirect of any form, heredoc and here-string included).
-	 * Meaningful only beside dangerClasses; an absent value reads as not
-	 * exempt.
+	 * or a redirect of any form, heredoc and here-string included). The
+	 * classification runs inside the parse callback, before the bounded
+	 * recursive re-parse, so re-parsed payload and seam-feed nodes are
+	 * never walked separately: none can exist here without a refusing
+	 * shape, because a re-parsed payload only publishes beside an
+	 * executor shape and a published seam feed only rides a consumer
+	 * command node, and both refuse the exemption. Meaningful only
+	 * beside dangerClasses; an absent value reads as not exempt.
 	 */
 	dangerExempt?: boolean;
 }
@@ -1143,7 +1147,7 @@ export const DANGER_CLASS_REPARSE_DEPTH = "danger past the re-parse depth bound"
 /** The bounded recursive danger re-parse depth (EXT-52-2): the outer payloads and seam feeds sit at depth 1, each nested executor payload one deeper, and a text arriving past this bound asks. */
 const MAX_DANGER_REPARSE_DEPTH = 4;
 
-/** Command identities whose arguments the danger read looks through for an embedded dangerous command (the wrapped-command wrappers: sudo names its command, the argv builders and exec replace into it, env/time re-execute it). The look-through is one identity evaluation per dangerous token found, never a raw-text pattern pass. */
+/** Command identities whose arguments the danger read looks through for an embedded dangerous command (the wrapped-command wrappers: sudo names its command, the argv builders and exec replace into it, env/time re-execute it, and the diagnostics and session wrappers strace, ltrace, watch, setsid, stdbuf, script, perf, valgrind, gdb, and chroot run their argument argv, closing the review round F1 blind spot the retired gate raw text covered). The look-through is one identity evaluation per dangerous token found, never a raw-text pattern pass. */
 const DANGER_LOOKTHROUGH_IDENTITIES: ReadonlySet<string> = new Set([
 	"sudo",
 	"env",
@@ -1154,6 +1158,18 @@ const DANGER_LOOKTHROUGH_IDENTITIES: ReadonlySet<string> = new Set([
 	"exec",
 	"time",
 	"xargs",
+	"strace",
+	"ltrace",
+	"watch",
+	"setsid",
+	"stdbuf",
+	"script",
+	"perf",
+	"valgrind",
+	"gdb",
+	"chroot",
+	"parallel",
+	"xe",
 ]);
 
 /** Node types the confined-rm exemption's structure check allows: the fully parsed shapes that earn leniency. Comments, redirects of every form, loops, negations, declarations, and any unmodeled or future node type refuse (the doctrine: only fully parsed shapes earn leniency, and an unlisted type fails closed against grammar drift). */
@@ -1266,39 +1282,39 @@ function isRecursiveFlagToken(text: string): boolean {
 }
 
 /** Whether the flag tokens after an rm identity signal recursion under any order or cluster (the port that closes the retired gate's regex gap). */
-function rmTokensCarryRecursion(tokens: DangerToken[]): boolean {
+function rmTokensCarryRecursion(tokens: string[]): boolean {
 	let optionsEnded = false;
-	for (const token of tokens) {
+	for (const text of tokens) {
 		if (optionsEnded) break;
-		if (token.text === "--") {
+		if (text === "--") {
 			optionsEnded = true;
 			continue;
 		}
-		if (token.text.startsWith("-") && token.text.length > 1 && isRecursiveFlagToken(token.text)) return true;
+		if (text.startsWith("-") && text.length > 1 && isRecursiveFlagToken(text)) return true;
 	}
 	return false;
 }
 
 /** Whether the first positional after a chmod or chown identity (the mode or owner spec) carries 777; a filename carrying 777 reads as a later positional and stops tripping (the pinned flip). */
-function modePositionalCarries777(tokens: DangerToken[]): boolean {
-	for (const token of tokens) {
-		if (token.text.startsWith("-") && token.text.length > 1) continue;
-		return /777/.test(token.text);
+function modePositionalCarries777(tokens: string[]): boolean {
+	for (const text of tokens) {
+		if (text.startsWith("-") && text.length > 1) continue;
+		return /777/.test(text);
 	}
 	return false;
 }
 
 /**
- * The danger trigger evaluation over one command's token stream,
+ * The danger trigger evaluation over one command's token texts,
  * position-independent within the stream the way executor detection
  * is: an rm identity evaluates its following flags, a sudo identity
  * records the superuser class and looks through its remaining tokens,
  * and a chmod or chown identity evaluates its mode-or-owner positional.
  * Multiple triggers compose; the ask detail names every class.
  */
-function tokenStreamDanger(tokens: DangerToken[], acc: ScanAccumulator): void {
+function tokenStreamDanger(tokens: string[], acc: ScanAccumulator): void {
 	for (let i = 0; i < tokens.length; i++) {
-		const identity = bashExecutorTokenIdentity(tokens[i].text).toLowerCase();
+		const identity = bashExecutorTokenIdentity(tokens[i]).toLowerCase();
 		if (identity === "sudo") {
 			recordDangerClass(acc, DANGER_CLASS_SUPERUSER);
 			tokenStreamDanger(tokens.slice(i + 1), acc);
@@ -1323,14 +1339,15 @@ function tokenStreamDanger(tokens: DangerToken[], acc: ScanAccumulator): void {
 function accumulateNodeDanger(node: BashSyntaxNode, acc: ScanAccumulator, payloadOut: string[] | null): void {
 	const tokens = dangerTokensOf(node);
 	if (tokens.length === 0) return;
-	const identity = bashExecutorTokenIdentity(tokens[0].text).toLowerCase();
+	const texts = tokens.map((token) => token.text);
+	const identity = bashExecutorTokenIdentity(texts[0]).toLowerCase();
 	if (identity === "rm" || identity === "sudo" || identity === "chmod" || identity === "chown") {
-		tokenStreamDanger(tokens, acc);
+		tokenStreamDanger(texts, acc);
 	} else if (DANGER_LOOKTHROUGH_IDENTITIES.has(identity)) {
-		tokenStreamDanger(tokens.slice(1), acc);
+		tokenStreamDanger(texts.slice(1), acc);
 	}
-	if (payloadOut !== null && tokens.length > 1 && executorShapeInTokens(tokens.map((token) => token.text)).shell) {
-		const payloadText = tokens.slice(1).map((token) => token.text).join(" ");
+	if (payloadOut !== null && tokens.length > 1 && executorShapeInTokens(texts).shell) {
+		const payloadText = texts.slice(1).join(" ");
 		if (!payloadOut.includes(payloadText)) payloadOut.push(payloadText);
 	}
 }
