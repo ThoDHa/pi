@@ -17,7 +17,6 @@
 !/tests/fence-ask-smoke.mjs
 !/tests/task-storage-isolation/
 /extensions/*
-!/extensions/permission-gate.ts
 !/extensions/protected-paths.ts
 !/extensions/condensed-footer.ts
 !/extensions/workspace-fence.ts

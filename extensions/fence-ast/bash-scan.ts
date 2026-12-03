@@ -111,7 +111,52 @@
  * here-string value, or upstream pipe-fed argument text) lands in the
  * result's seamFeeds beside the consumer identity that executes it, so
  * a consumer of the scan re-parses the published text without
- * re-running the seam analysis.
+ * re-running the seam analysis. With parallel and xe joining beside
+ * xargs (EXT-52-2, the amendment bundle: the pipe-fed deferred-consumer
+ * flip closes rather than pins), the consumer set covers the argv
+ * builders that execute their stdin as a command line; the residual is
+ * the unknown-consumer corner: an identity outside the modeled set that
+ * executes stdin stays ungated, the modeled-shape-list doctrine, and
+ * the docs name the corner. One doc correction the same bundle binds:
+ * the raw-dollar backstop covers the heredoc-body and here-string
+ * postures only - the pipe-fed posture carries no raw-dollar backstop,
+ * so a dollar-bearing word rides the data exemption toward the consumer
+ * unless its literal form is path-like, in which case it gates on that
+ * literal resolution (the pass spelling is pinned).
+ *
+ * The danger policy (EXT-52-2, the consolidation of the retired
+ * permission-gate): the walk accumulates the danger trigger classes
+ * beside executor and envVector, evaluating three shapes per command
+ * node - a recursive rm read over every argument token (any flag order
+ * or cluster closes the retired gate's regex gap), a sudo command
+ * identity (directory prefixes stripped, one look-through level into
+ * the wrapper set so env/time/xargs/exec-prefixed spellings keep
+ * asking), and a chmod or chown mode-or-owner positional carrying 777
+ * (a filename carrying 777 stops tripping). Data positions stay
+ * mention-lenient (the 2026-11-29 23:50 directive). Nested text
+ * re-parses recursively for danger under a bounded depth, asking past
+ * the bound: executor payloads, and the published seamFeeds consumed as
+ * data (never a seam re-analysis, the anti-re-walk guarantee). The
+ * nested posture keeps the retired gate's executor-payload recall: the
+ * nested text's words trip as words (the child shell or consumer
+ * executes the text), so a quoted danger word inside a payload asks
+ * where the outer mention class passes. The confined-rm exemption
+ * ports over the parsed tree with its doctrine: only fully parsed
+ * shapes earn leniency, so the structure check walks an allowlist
+ * (program, list, pipeline, subshell, compound, command, name, arg
+ * shapes; comments, redirects of every form including heredoc and
+ * here-string, loops, negations, and any unmodeled node refuse) and
+ * every command node must classify as a plain recursive rm with
+ * absolute, unquoted, /tmp-confined operands (case-sensitive identity,
+ * exact --recursive, no assignment prefix, no quoted or escaped or
+ * brace-spelled operand; the lexical confinement rule ports verbatim,
+ * trailing slashes and bare tmp and escaping dotdot refuse). One new
+ * leniency, deliberate and pinned: grouping and subshell shapes now
+ * parse, so a subshell-wrapped confined rm earns the exemption the
+ * lexical bail refused. CR glued inside a word is ordinary to bash, so
+ * the danger token view re-joins adjacent word nodes whose source gap
+ * is exactly a CR (the grammar splits them; the byte stays in the
+ * word).
  */
 
 import { withBashParse, type BashSyntaxNode } from "./bash-parser.ts";
@@ -175,6 +220,35 @@ export interface BashScanResult {
 	 * seam feed.
 	 */
 	seamFeeds?: BashSeamFeed[];
+	/**
+	 * The danger trigger classes the walk saw, in first-seen order, the
+	 * consolidation of the retired permission-gate's pattern read
+	 * (EXT-52-2): "a recursive remove", "a superuser invocation", "a
+	 * mode-777 permission change", or "danger past the re-parse depth
+	 * bound". A class here does not force an ask: the confined-rm
+	 * exemption (dangerExempt) suppresses the recursive-remove class for
+	 * a command whose every command node is a plain recursive rm with
+	 * /tmp-confined operands. Optional like the other provenance fields
+	 * so suite scan injections stay valid; an absent or empty list
+	 * carries no danger trigger.
+	 */
+	dangerClasses?: string[];
+	/**
+	 * The confined-rm exemption verdict (EXT-52-2): true when every
+	 * command node in the top-level tree classifies as a plain recursive
+	 * rm whose operands are absolute, unquoted, and lexically
+	 * /tmp-confined, and no refusing shape exists (substitution, parse
+	 * error, executor, interposition, deferred-execution vector, comment,
+	 * or a redirect of any form, heredoc and here-string included). The
+	 * classification runs inside the parse callback, before the bounded
+	 * recursive re-parse, so re-parsed payload and seam-feed nodes are
+	 * never walked separately: none can exist here without a refusing
+	 * shape, because a re-parsed payload only publishes beside an
+	 * executor shape and a published seam feed only rides a consumer
+	 * command node, and both refuse the exemption. Meaningful only
+	 * beside dangerClasses; an absent value reads as not exempt.
+	 */
+	dangerExempt?: boolean;
 }
 
 /** One seam-active text with the consumer that executes it (the EXT-52-1 seam contract), published so a scan consumer re-parses the text without re-running the seam analysis. */
@@ -683,6 +757,10 @@ interface ScanAccumulator {
 	boundedSiteStarts: Set<number>;
 	/** The seam contract the walk publishes: each seam-active text with its consumer identity and source posture (EXT-52-1). */
 	seamFeeds: BashSeamFeed[];
+	/** The danger trigger classes in first-seen order (EXT-52-2), accumulated beside executor and envVector so early floors can name the class. */
+	dangerClasses: string[];
+	/** Shell-flavored executor payload texts collected for the bounded danger re-parse (EXT-52-2), in walk order, deduped. */
+	dangerPayloadTexts: string[];
 }
 
 interface ArgumentToken {
@@ -956,12 +1034,17 @@ function executorPayloadPieces(text: string): string[] {
  * run without arguments, su spawns a shell, ssh runs the remote shell
  * on stdin, eval executes the command line its arguments join, and the
  * interpreters read stdin as their script when given no script
- * argument. xargs joins the set (EXT-52-1): it is an argv builder, not
- * a script consumer, but its stdin words become the command line it
- * executes, so the same word gate applies; it rides the raw-dollar
- * backstop with the rest of the set (xargs expands nothing, so a
- * benign dollar toward xargs over-asks, the pinned tradeoff of the
- * uniform consumer vocabulary). exec is not carried
+ * argument. xargs joins the set (EXT-52-1) beside parallel and xe
+ * (EXT-52-2, the amendment bundle closing the pipe-fed
+ * deferred-consumer flip): all three are argv builders, not script
+ * consumers, but their stdin words become the command line they
+ * execute, so the same word gate applies. The raw-dollar posture note
+ * corrects with the bundle: the raw-dollar backstop lives only on the
+ * heredoc-body and here-string consume paths, so the argv builders
+ * carry no raw-dollar backstop at all - a benign dollar toward one
+ * passes when no path-like word rides with it, the pinned pass
+ * spelling, and the pipe-fed doc claim narrows to the heredoc and
+ * here-string postures. exec is not carried
  * here: its membership is argument-sensitive and lives in
  * commandCarriesStdinScriptIdentity.
  */
@@ -972,7 +1055,12 @@ const STDIN_SCRIPT_IDENTITIES: ReadonlySet<string> = new Set([
 	"eval",
 	...Object.keys(INTERPRETER_PAYLOAD_FLAG_TESTS),
 	"xargs",
+	"parallel",
+	"xe",
 ]);
+
+/** The consumer identities that build and execute a command line from their stdin (the argv-builder class whose feed phrase reads command line). */
+const ARGV_BUILDER_CONSUMERS: ReadonlySet<string> = new Set(["xargs", "parallel", "xe"]);
 
 /**
  * The default provenance phrase: an operand whose extraction position no
@@ -1013,7 +1101,7 @@ function seamFeedText(text: string): string {
  * script identities read stdin as script text and say script.
  */
 function seamSourcePosition(source: BashSeamFeed["source"], consumer: string): string {
-	const ride = consumer === "xargs" ? "as its stdin command line" : "as its stdin script";
+	const ride = ARGV_BUILDER_CONSUMERS.has(consumer) ? "as its stdin command line" : "as its stdin script";
 	if (source === "heredoc body") return `a heredoc body fed to ${consumer} ${ride}`;
 	if (source === "here-string value") return `a here-string fed to ${consumer} ${ride}`;
 	return `argument text piped to ${consumer} ${ride}`;
@@ -1042,6 +1130,384 @@ function consumeStdinScriptText(text: string, acc: ScanAccumulator, position: st
 		pushStdinScriptPieces(text, acc, position);
 	}
 
+}
+
+/** The danger trigger class phrase for a recursive rm shape. */
+export const DANGER_CLASS_RECURSIVE_REMOVE = "a recursive remove";
+
+/** The danger trigger class phrase for a sudo command identity. */
+export const DANGER_CLASS_SUPERUSER = "a superuser invocation";
+
+/** The danger trigger class phrase for a chmod or chown mode or owner positional carrying 777. */
+export const DANGER_CLASS_MODE_777 = "a mode-777 permission change";
+
+/** The class pushed when the bounded recursive danger re-parse would descend past its depth bound; the verdict asks (fail-closed). */
+export const DANGER_CLASS_REPARSE_DEPTH = "danger past the re-parse depth bound";
+
+/** The bounded recursive danger re-parse depth (EXT-52-2): the outer payloads and seam feeds sit at depth 1, each nested executor payload one deeper, and a text arriving past this bound asks. */
+const MAX_DANGER_REPARSE_DEPTH = 4;
+
+/** Command identities whose arguments the danger read looks through for an embedded dangerous command (the wrapped-command wrappers: sudo names its command, the argv builders and exec replace into it, env/time re-execute it, and the diagnostics and session wrappers strace, ltrace, watch, setsid, stdbuf, script, perf, valgrind, gdb, and chroot run their argument argv, closing the review round F1 blind spot the retired gate raw text covered). The look-through is one identity evaluation per dangerous token found, never a raw-text pattern pass. */
+const DANGER_LOOKTHROUGH_IDENTITIES: ReadonlySet<string> = new Set([
+	"sudo",
+	"env",
+	"command",
+	"nohup",
+	"nice",
+	"timeout",
+	"exec",
+	"time",
+	"xargs",
+	"strace",
+	"ltrace",
+	"watch",
+	"setsid",
+	"stdbuf",
+	"script",
+	"perf",
+	"valgrind",
+	"gdb",
+	"chroot",
+	"parallel",
+	"xe",
+]);
+
+/** Node types the confined-rm exemption's structure check allows: the fully parsed shapes that earn leniency. Comments, redirects of every form, loops, negations, declarations, and any unmodeled or future node type refuse (the doctrine: only fully parsed shapes earn leniency, and an unlisted type fails closed against grammar drift). */
+const EXEMPT_STRUCTURE_NODE_TYPES: ReadonlySet<string> = new Set([
+	"program",
+	"list",
+	"pipeline",
+	"subshell",
+	"compound_statement",
+	"command",
+	"command_name",
+	"word",
+	"number",
+	"string",
+	"raw_string",
+	"concatenation",
+	"translated_string",
+]);
+
+/** One danger-view token: the processed argv text plus whether the token is a plain unquoted word (a word node carrying no escape_sequence), the quotedness read the exemption's doctrine requires. */
+interface DangerToken {
+	text: string;
+	plain: boolean;
+}
+
+/**
+ * Whether one node is a plain unquoted word: a word node whose raw
+ * text carries no backslash and whose subtree carries no
+ * escape_sequence. An escaped spelling (a leading escaped command name,
+ * an escaped byte in an operand) is quoted in the Word sense the
+ * retired gate's analyzer refused, and the grammar lexes some escape
+ * spellings into the word text without an escape_sequence node, so the
+ * raw-byte test carries the doctrine where the node walk cannot.
+ */
+function isPlainWordNode(node: BashSyntaxNode): boolean {
+	if (node.type !== "word") return false;
+	if (node.text.includes("\\")) return false;
+	let plain = true;
+	const visit = (current: BashSyntaxNode): void => {
+		if (current.type === "escape_sequence") plain = false;
+		for (let i = 0; i < current.childCount; i++) {
+			const child = current.child(i);
+			if (child) visit(child);
+		}
+	};
+	visit(node);
+	return plain;
+}
+
+/**
+ * The danger-view tokens of one command node: the name plus every
+ * argument-shape and number child (the grammar emits chmod numeric
+ * modes as number nodes), quote-stripped and escape-processed, with
+ * bash's word-gluing restored where the grammar splits it: adjacent
+ * word nodes join when the source gap is exactly a backslash-newline
+ * pair (bash removes the pair) or exactly a CR (bash keeps the byte in
+ * the word; the grammar treats it as whitespace). The joined text is
+ * the argv text bash hands the command, the only text the danger read
+ * and the exemption classification may judge.
+ */
+function dangerTokensOf(node: BashSyntaxNode): DangerToken[] {
+	const tokens: DangerToken[] = [];
+	let previousEnd: number | null = null;
+	let previousPlain = false;
+	for (let i = 0; i < node.childCount; i++) {
+		const child = node.child(i);
+		if (!child) continue;
+		if (child.type === "command_name") {
+			for (let j = 0; j < child.childCount; j++) {
+				const nameChild = child.child(j);
+				if (nameChild && ARG_NODE_TYPES.has(nameChild.type)) tokens.push({ text: processedTextOf(nameChild), plain: isPlainWordNode(nameChild) });
+			}
+			previousEnd = null;
+			previousPlain = false;
+			continue;
+		}
+		if (!ARG_NODE_TYPES.has(child.type) && child.type !== "number") continue;
+		const token: DangerToken = { text: processedTextOf(child), plain: isPlainWordNode(child) };
+		if (previousEnd !== null && previousPlain && token.plain && child.type === "word") {
+			const between = node.text.slice(previousEnd - node.startIndex, child.startIndex - node.startIndex);
+			if (between === "\\\n") {
+				// bash removes the continuation pair and glues the words.
+				tokens[tokens.length - 1].text += token.text;
+				previousEnd = child.endIndex;
+				continue;
+			}
+			if (between === "\r") {
+				// bash keeps the CR inside the word; the grammar split it.
+				tokens[tokens.length - 1].text += `\r${token.text}`;
+				previousEnd = child.endIndex;
+				continue;
+			}
+		}
+		tokens.push(token);
+		previousEnd = child.endIndex;
+		previousPlain = token.plain;
+	}
+	return tokens;
+}
+
+/** Record one danger class, deduped in first-seen order. */
+function recordDangerClass(acc: ScanAccumulator, className: string): void {
+	if (!acc.dangerClasses.includes(className)) acc.dangerClasses.push(className);
+}
+
+/** Whether one flag token signals recursion, the danger read's case-insensitive argv test (the retired gate matched case-insensitively, so --RECURSIVE keeps asking); the exact-match exemption keeps its own case-sensitive test below. */
+function isRecursiveFlagToken(text: string): boolean {
+	const lowered = text.toLowerCase();
+	return lowered === "--recursive" || lowered.startsWith("--recursive") || (!lowered.startsWith("--") && lowered.startsWith("-") && lowered.length > 1 && /r/i.test(lowered));
+}
+
+/** Whether the flag tokens after an rm identity signal recursion under any order or cluster (the port that closes the retired gate's regex gap). */
+function rmTokensCarryRecursion(tokens: string[]): boolean {
+	let optionsEnded = false;
+	for (const text of tokens) {
+		if (optionsEnded) break;
+		if (text === "--") {
+			optionsEnded = true;
+			continue;
+		}
+		if (text.startsWith("-") && text.length > 1 && isRecursiveFlagToken(text)) return true;
+	}
+	return false;
+}
+
+/** Whether the first positional after a chmod or chown identity (the mode or owner spec) carries 777; a filename carrying 777 reads as a later positional and stops tripping (the pinned flip). */
+function modePositionalCarries777(tokens: string[]): boolean {
+	for (const text of tokens) {
+		if (text.startsWith("-") && text.length > 1) continue;
+		return /777/.test(text);
+	}
+	return false;
+}
+
+/**
+ * The danger trigger evaluation over one command's token texts,
+ * position-independent within the stream the way executor detection
+ * is: an rm identity evaluates its following flags, a sudo identity
+ * records the superuser class and looks through its remaining tokens,
+ * and a chmod or chown identity evaluates its mode-or-owner positional.
+ * Multiple triggers compose; the ask detail names every class.
+ */
+function tokenStreamDanger(tokens: string[], acc: ScanAccumulator): void {
+	for (let i = 0; i < tokens.length; i++) {
+		const identity = bashExecutorTokenIdentity(tokens[i]).toLowerCase();
+		if (identity === "sudo") {
+			recordDangerClass(acc, DANGER_CLASS_SUPERUSER);
+			tokenStreamDanger(tokens.slice(i + 1), acc);
+		} else if (identity === "rm") {
+			if (rmTokensCarryRecursion(tokens.slice(i + 1))) recordDangerClass(acc, DANGER_CLASS_RECURSIVE_REMOVE);
+		} else if (identity === "chmod" || identity === "chown") {
+			if (modePositionalCarries777(tokens.slice(i + 1))) recordDangerClass(acc, DANGER_CLASS_MODE_777);
+		}
+	}
+}
+
+/**
+ * The danger trigger accumulation for one command node (EXT-52-2): the
+ * node's own identity evaluates first; a wrapper identity from the
+ * look-through set evaluates its arguments as the embedded command's
+ * stream (env rm, time rm, xargs rm keep asking where the retired
+ * gate's raw-text match asked), while an argument-data mention under a
+ * non-wrapper identity (echo rm, cat sudo) stays class-free - the
+ * mention-class pass. Shell-flavored executor payloads join the
+ * re-parse inputs when payloadOut is provided.
+ */
+function accumulateNodeDanger(node: BashSyntaxNode, acc: ScanAccumulator, payloadOut: string[] | null): void {
+	const tokens = dangerTokensOf(node);
+	if (tokens.length === 0) return;
+	const texts = tokens.map((token) => token.text);
+	const identity = bashExecutorTokenIdentity(texts[0]).toLowerCase();
+	if (identity === "rm" || identity === "sudo" || identity === "chmod" || identity === "chown") {
+		tokenStreamDanger(texts, acc);
+	} else if (DANGER_LOOKTHROUGH_IDENTITIES.has(identity)) {
+		tokenStreamDanger(texts.slice(1), acc);
+	}
+	if (payloadOut !== null && tokens.length > 1 && executorShapeInTokens(texts).shell) {
+		const payloadText = texts.slice(1).join(" ");
+		if (!payloadOut.includes(payloadText)) payloadOut.push(payloadText);
+	}
+}
+
+/** The danger trigger classes in a nested-text word stream (the ported executor-payload recall): the child shell or consumer executes the words, so danger words trip wherever they sit in the stream, quoting dropped by the consumer's word split. */
+function wordStreamDangerClasses(words: string[]): string[] {
+	const classes: string[] = [];
+	for (let i = 0; i < words.length; i++) {
+		const identity = bashExecutorTokenIdentity(words[i]).toLowerCase();
+		if (identity === "sudo") {
+			if (!classes.includes(DANGER_CLASS_SUPERUSER)) classes.push(DANGER_CLASS_SUPERUSER);
+		} else if (identity === "rm") {
+			if (words.slice(i + 1).some((word) => isRecursiveFlagToken(word)) && !classes.includes(DANGER_CLASS_RECURSIVE_REMOVE)) classes.push(DANGER_CLASS_RECURSIVE_REMOVE);
+		} else if (identity === "chmod" || identity === "chown") {
+			if (words.slice(i + 1).some((word) => /777/.test(word)) && !classes.includes(DANGER_CLASS_MODE_777)) classes.push(DANGER_CLASS_MODE_777);
+		}
+	}
+	return classes;
+}
+
+/**
+ * The confined-rm classification of one command node, the ported
+ * segment rule: the name must be the exact case-sensitive unquoted
+ * "rm" (RM refuses; the danger read is case-insensitive and fires, so
+ * the verdict still asks), no assignment prefix may ride the node, the
+ * flag tokens (plain words only; a quoted or escaped flag refuses the
+ * way a quoted operand did) carry recursion under the exact
+ * --recursive or the /r/i cluster rule, and after -- every token is an
+ * operand: plain, and lexically /tmp-confined under the verbatim
+ * operand rule below.
+ */
+function classifyConfinedRmCommand(node: BashSyntaxNode, tokens: DangerToken[]): boolean {
+	const name = tokens[0];
+	if (!name.plain || name.text !== "rm") return false;
+	for (let i = 0; i < node.childCount; i++) {
+		const child = node.child(i);
+		if (child && child.type === "variable_assignment") return false;
+	}
+	let recursive = false;
+	let optionsEnded = false;
+	const operands: string[] = [];
+	for (const token of tokens.slice(1)) {
+		if (!optionsEnded && token.plain && token.text.startsWith("-") && token.text !== "-") {
+			if (token.text === "--") optionsEnded = true;
+			else if (token.text === "--recursive") recursive = true;
+			else if (!token.text.startsWith("--") && /r/i.test(token.text)) recursive = true;
+			continue;
+		}
+		if (!token.plain) return false;
+		operands.push(token.text);
+	}
+	return recursive && operands.length > 0 && operands.every(isConfinedTmpOperand);
+}
+
+/** The tmp root component and operand rule, ported verbatim from the retired gate's analyzer. */
+const tmpRootComponent = "tmp";
+const leadingGlobChar = /^[*?\[]/;
+
+/**
+ * Decide whether one rm path operand stays inside /tmp by lexical
+ * normalization alone (the retired gate's rule, ported verbatim): the
+ * operand must be absolute and must not end with a slash (a trailing
+ * slash makes rm dereference a symlink operand), dot and dotdot
+ * components resolve with an escaping dotdot failing, the component
+ * after tmp must exist and must not begin with a glob metacharacter,
+ * and later components may glob (the literal prefix is confined
+ * already).
+ *
+ * @param operand one rm path operand after quote and escape removal
+ * @returns true when the operand is confined under /tmp
+ */
+function isConfinedTmpOperand(operand: string): boolean {
+	if (!operand.startsWith("/")) return false;
+	if (operand.endsWith("/")) return false;
+	const components: string[] = [];
+	for (const part of operand.split("/")) {
+		if (part === "" || part === ".") continue;
+		if (part === "..") {
+			if (components.length === 0) return false;
+			components.pop();
+			continue;
+		}
+		components.push(part);
+	}
+	if (components.length < 2 || components[0] !== tmpRootComponent) return false;
+	return !leadingGlobChar.test(components[1]);
+}
+
+/**
+ * The confined-rm exemption's structure verdict over one tree: every
+ * named node must sit inside the allowlisted fully parsed shapes, every
+ * command node must classify as a confined recursive rm, and the
+ * accumulator's refusal preconditions must hold (substitution, parse
+ * error, executor, interposition, deferred-execution vector, and the
+ * raw substitution characters refuse before the walk). Shapes that
+ * produce nested texts (executors, redirects) refuse on their own
+ * precondition, so the nested command nodes never widen the verdict -
+ * the check is structural honesty, and the nested walks classify their
+ * command nodes the same way.
+ */
+function treeClassifiesTmpConfinedRmOnly(rootNode: BashSyntaxNode, acc: ScanAccumulator, command: string): boolean {
+	if (bashSubstitutionChars.test(command)) return false;
+	if (acc.substitution || acc.bail || acc.executor || acc.interposed !== null || acc.envVector !== null) return false;
+	if (acc.dangerClasses.length === 0) return false;
+	if (!acc.dangerClasses.every((className) => className === DANGER_CLASS_RECURSIVE_REMOVE)) return false;
+	let classified = true;
+	const visit = (current: BashSyntaxNode): void => {
+		if (!classified || !current.isNamed) return;
+		if (current.type === "command") {
+			if (!classifyConfinedRmCommand(current, dangerTokensOf(current))) classified = false;
+			return;
+		}
+		if (!EXEMPT_STRUCTURE_NODE_TYPES.has(current.type)) {
+			classified = false;
+			return;
+		}
+		for (let i = 0; i < current.childCount; i++) {
+			const child = current.child(i);
+			if (child) visit(child);
+		}
+	};
+	visit(rootNode);
+	return classified;
+}
+
+/**
+ * The bounded recursive danger re-parse (EXT-52-2): each text runs the
+ * nested word scan (the recall posture), then parses and walks its
+ * command nodes through the same trigger read, collecting the next
+ * depth's shell-flavored payloads. A text arriving past the depth bound
+ * pushes the depth class; the verdict asks (fail-closed). The inputs
+ * are the walk's published payload texts and seamFeeds - the seam
+ * analysis never re-runs here (the anti-re-walk guarantee).
+ */
+async function reparseDangerTexts(texts: string[], depth: number, acc: ScanAccumulator): Promise<void> {
+	for (const text of texts) {
+		if (text.trim().length === 0) continue;
+		if (depth > MAX_DANGER_REPARSE_DEPTH) {
+			recordDangerClass(acc, DANGER_CLASS_REPARSE_DEPTH);
+			continue;
+		}
+		for (const className of wordStreamDangerClasses(executorPayloadPieces(text))) {
+			recordDangerClass(acc, className);
+		}
+		const nestedPayloads: string[] = [];
+		await withBashParse(text, (root) => walkDangerTree(root, acc, nestedPayloads));
+		if (nestedPayloads.length > 0) await reparseDangerTexts(nestedPayloads, depth + 1, acc);
+	}
+}
+
+/** The danger-only descent over one re-parsed tree: command nodes evaluate through the trigger read, shell-flavored payloads collect for the next depth, and every other node descends (heredoc bodies and comments are words the nested scan already covered). */
+function walkDangerTree(node: BashSyntaxNode, acc: ScanAccumulator, payloadOut: string[]): void {
+	if (node.type === "command") {
+		accumulateNodeDanger(node, acc, payloadOut);
+		return;
+	}
+	for (let i = 0; i < node.childCount; i++) {
+		const child = node.child(i);
+		if (child) walkDangerTree(child, acc, payloadOut);
+	}
 }
 /**
  * The program child of one command_substitution node: the single named
@@ -1846,6 +2312,13 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 	}
 	const tokenTexts = [nameText, ...argTokens.map((token) => token.text)];
 
+	// The danger trigger read (EXT-52-2) runs before the substitution
+	// gate: the classes accumulate beside executor and envVector so a
+	// danger word behind the substitution, bail, or envVector floor names
+	// its class in that floor's ask reason, and shell-flavored payload
+	// texts collect for the bounded danger re-parse on every branch.
+	accumulateNodeDanger(node, acc, acc.dangerPayloadTexts);
+
 	// The pipe-fed seam contract publishes before the substitution gate:
 	// the publication is data for the scan consumer, not extraction, so
 	// the feed text lands even when the call already floors to the
@@ -1898,13 +2371,14 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 		}
 	}
 
-	if (acc.substitution) return;
-
-	if (acc.executor) {
-		for (const token of argTokens) token.pieces = executorPayloadPieces(token.node.text);
-	}
-	const interpreterLabels = interpreterPayloadLabels(tokenTexts);
-	const executorLabel = acc.executor && interpreterLabels.size === 0 ? executorPayloadLabel(tokenTexts) : null;
+	// The command-attached here-string seam consume runs before the
+	// substitution gate (EXT-52-2, the publication-asymmetry amendment):
+	// the feed publication is data for the scan consumer, so it lands
+	// even when the call already floors to the substitution ask, exactly
+	// mirroring the pipe-fed placement above; consumeStdinScriptText
+	// itself short-circuits extraction behind an already-flagged
+	// substitution, so the verdict is unchanged and only the published
+	// feed becomes visible to the danger re-parse.
 	for (const herestring of herestrings) {
 		for (let i = 0; i < herestring.childCount; i++) {
 			const value = herestring.child(i);
@@ -1913,6 +2387,14 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 			}
 		}
 	}
+
+	if (acc.substitution) return;
+
+	if (acc.executor) {
+		for (const token of argTokens) token.pieces = executorPayloadPieces(token.node.text);
+	}
+	const interpreterLabels = interpreterPayloadLabels(tokenTexts);
+	const executorLabel = acc.executor && interpreterLabels.size === 0 ? executorPayloadLabel(tokenTexts) : null;
 
 	const cdPieces = [nameText, ...argTokens.flatMap((token) => token.pieces)];
 	detectCdTarget(cdPieces, acc);
@@ -2264,7 +2746,27 @@ function handleRedirectedStatement(node: BashSyntaxNode, acc: ScanAccumulator, s
 			}
 		}
 	} else {
-		for (const redirect of heredocRedirects) walkNode(redirect, acc, source, null, pipeConsumer);
+		for (const redirect of heredocRedirects) {
+			for (let i = 0; i < redirect.childCount; i++) {
+				const child = redirect.child(i);
+				if (!child) continue;
+				if (child.type === "heredoc_body") {
+					// The compound-wrapped forwarding gap (EXT-52-2, the
+					// amendment bundle): a statement whose body stays data
+					// under its own seam can still sit inside a compound
+					// stage piped to a downstream consumer, and the body
+					// bytes reach that consumer - so a piped-in consumer
+					// consumes the body exactly as the pipe-fed gate
+					// consumes argument bytes; without a downstream
+					// consumer the body stays data.
+					if (pipeConsumer !== null) {
+						consumeStdinScriptText(child.text, acc, seamSourcePosition("heredoc body", pipeConsumer), pipeConsumer, "heredoc body");
+					}
+				} else {
+					walkNode(child, acc, source, null, pipeConsumer);
+				}
+			}
+		}
 	}
 	if (statementSeam !== null || seamFeeds !== null) {
 		const origin = statementSeam ?? seamFeeds;
@@ -2374,6 +2876,8 @@ function walkTree(rootNode: BashSyntaxNode, source: string): ScanAccumulator {
 		boundedSubstitutions: [],
 		boundedSiteStarts: new Set<number>(),
 		seamFeeds: [],
+		dangerClasses: [],
+		dangerPayloadTexts: [],
 	};
 	flagExpansionSites(rootNode, acc, source);
 	walkNode(rootNode, acc, source);
@@ -2385,8 +2889,34 @@ function walkTree(rootNode: BashSyntaxNode, source: string): ScanAccumulator {
  * substitution (with the expansion kinds behind the flag, and the
  * proven-bounded substitution sites the EXT-40 classification cleared),
  * executor, interposition, the execution-vector name and posture,
- * operands with their extraction-position provenance, and cdAsk, then
- * the assembly mirrors the lexical scanner's decision order: interposition first; then the substitution flag,
+ * operands with their extraction-position provenance, cdAsk, the seam
+ * contract (EXT-52-1), and the danger trigger classes (EXT-52-2). The
+ * assembly (assembleScanVerdict) mirrors the lexical scanner's decision
+ * order, the confined-rm exemption classifies over the same tree, and
+ * the bounded recursive danger re-parse then runs over the published
+ * payload texts and seamFeeds before the provenance merge publishes
+ * everything as one result. The bail flag is the parse's own health:
+ * any ERROR or missing token in the tree.
+ */
+export async function runBashScan(command: string): Promise<BashScanResult> {
+	const walked = await withBashParse(command, (rootNode) => {
+		const acc = walkTree(rootNode, command);
+		const verdict = assembleScanVerdict(acc, command);
+		const dangerExempt = treeClassifiesTmpConfinedRmOnly(rootNode, acc, command);
+		return { acc, verdict, dangerExempt };
+	});
+	// The bounded recursive danger re-parse runs after the walk over the
+	// published inputs: the shell-flavored executor payload texts the walk
+	// collected and the seamFeeds the seam published (consumed as data,
+	// never a seam re-analysis, the anti-re-walk guarantee). The nested
+	// triggers append to the same accumulator before the provenance merge.
+	await reparseDangerTexts([...walked.acc.dangerPayloadTexts, ...walked.acc.seamFeeds.map((feed) => feed.text)], 1, walked.acc);
+	return withProvenance(walked.acc, { ...walked.verdict, dangerExempt: walked.dangerExempt });
+}
+
+/**
+ * The assembly branch the walk's accumulator feeds: interposition
+ * first; then the substitution flag,
  * authoritative in every corner (the position-blind traversal flagged
  * the tree, and no assembly branch may erase what it saw - the
  * executor carve-out this ordering once carried silently allowed an
@@ -2399,25 +2929,22 @@ function walkTree(rootNode: BashSyntaxNode, source: string): ScanAccumulator {
  * with the seam's own backstop already
  * folded into the walk: a seam-active heredoc body or here-string
  * value whose raw text carries a $ or backtick flags substitution
- * where the grammar cannot see it; then the deferred-execution vector floor.
- * The bail flag is the parse's own health: any ERROR or missing token
- * in the tree.
+ * where the grammar cannot see it; then the deferred-execution vector
+ * floor. The danger classes ride the accumulator on every branch and
+ * merge through withProvenance after the danger re-parse.
  */
-export async function runBashScan(command: string): Promise<BashScanResult> {
-	return withBashParse(command, (rootNode) => {
-		const acc = walkTree(rootNode, command);
-		if (acc.interposed !== null) {
-			return withProvenance(acc, { substitution: acc.substitution, executor: acc.executor, bail: acc.bail, envVector: acc.envVector, envVectorPosture: acc.envVectorPosture, cdAsk: null, operands: [], interposed: acc.interposed });
-		}
-		if (acc.substitution) {
-			return withProvenance(acc, { substitution: true, executor: false, bail: true, envVector: acc.envVector, envVectorPosture: acc.envVectorPosture, cdAsk: null, operands: [], interposed: null });
-		}
-		if (acc.executor && acc.executorShellText && bashSubstitutionChars.test(command)) {
-			recordSubstitutionKind(acc, EXECUTOR_PAYLOAD_DOLLAR_KIND);
-			return withProvenance(acc, { substitution: true, executor: false, bail: true, envVector: acc.envVector, envVectorPosture: acc.envVectorPosture, cdAsk: null, operands: [], interposed: null });
-		}
-		return withProvenance(acc, { substitution: false, executor: acc.executor, bail: acc.bail, envVector: acc.envVector, envVectorPosture: acc.envVectorPosture, cdAsk: acc.cdAsk, operands: acc.operands, interposed: null });
-	});
+function assembleScanVerdict(acc: ScanAccumulator, command: string): Omit<BashScanResult, "operandPositions" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds" | "dangerClasses"> {
+	if (acc.interposed !== null) {
+		return { substitution: acc.substitution, executor: acc.executor, bail: acc.bail, envVector: acc.envVector, envVectorPosture: acc.envVectorPosture, cdAsk: null, operands: [], interposed: acc.interposed };
+	}
+	if (acc.substitution) {
+		return { substitution: true, executor: false, bail: true, envVector: acc.envVector, envVectorPosture: acc.envVectorPosture, cdAsk: null, operands: [], interposed: null };
+	}
+	if (acc.executor && acc.executorShellText && bashSubstitutionChars.test(command)) {
+		recordSubstitutionKind(acc, EXECUTOR_PAYLOAD_DOLLAR_KIND);
+		return { substitution: true, executor: false, bail: true, envVector: acc.envVector, envVectorPosture: acc.envVectorPosture, cdAsk: null, operands: [], interposed: null };
+	}
+	return { substitution: false, executor: acc.executor, bail: acc.bail, envVector: acc.envVector, envVectorPosture: acc.envVectorPosture, cdAsk: acc.cdAsk, operands: acc.operands, interposed: null };
 }
 
 /**
@@ -2429,7 +2956,7 @@ export async function runBashScan(command: string): Promise<BashScanResult> {
  */
 function withProvenance(
 	acc: ScanAccumulator,
-	shape: Omit<BashScanResult, "operandPositions" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds">,
+	shape: Omit<BashScanResult, "operandPositions" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds" | "dangerClasses">,
 ): BashScanResult {
-	return { ...shape, operandPositions: acc.operandPositions, substitutionKinds: acc.substitutionKinds, boundedSubstitutions: acc.boundedSubstitutions, seamFeeds: acc.seamFeeds };
+	return { ...shape, operandPositions: acc.operandPositions, substitutionKinds: acc.substitutionKinds, boundedSubstitutions: acc.boundedSubstitutions, seamFeeds: acc.seamFeeds, dangerClasses: acc.dangerClasses };
 }
