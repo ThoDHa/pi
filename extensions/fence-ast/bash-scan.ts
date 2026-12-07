@@ -83,9 +83,16 @@
  * positionals still extract, and tr reads stdin only, never its argv),
  * echo arguments (printed bytes, safe under the stream seam below), and
  * the tasks CLI, verb-keyed (log message and report digest values are
- * data; the taskfile positional, the --dir value, and the report body
- * file argument stay operands; an unlisted verb or flag spelling keeps
- * the current extraction, so drift degrades to an ask), and the git
+ * data; set's Key=Value positionals join them and new's name, status,
+ * and priority values join them on new alone, the one verb whose CLI
+ * parser dies on an unknown flag before any open, so the positional-
+ * collecting verbs keep the base data set and a data spelling they do
+ * not carry collapses to an ask; the taskfile positional, the --dir
+ * value, and the report body file argument stay operands, with
+ * --project, the identity operands --id and --generation, and the
+ * valueless --force boolean admitted beside them; an unlisted verb or
+ * flag spelling keeps the current extraction, so drift degrades to an
+ * ask), and the git
  * staging family (EXT-60, the user charter ruling that git actions are
  * not file access): the modeled message verbs commit, tag, merge, and
  * stash push/save classify their -m/--message values as message data
@@ -2192,25 +2199,59 @@ function echoArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] {
 	return argTokens.map(() => ({ extract: false, extraPieces: [], position: null }));
 }
 
-/** The tasks CLI verbs the fence family actually uses; any other verb keeps the current extraction (fail-closed per verb). */
-const TASKS_MODELED_VERBS: ReadonlySet<string> = new Set(["log", "report", "edit", "show"]);
+/** The tasks CLI verbs the fence family actually uses, the filing idiom's write verbs new and set included; any other verb keeps the current extraction (fail-closed per verb). */
+const TASKS_MODELED_VERBS: ReadonlySet<string> = new Set(["log", "report", "edit", "show", "new", "set"]);
 
-/** The tasks CLI flags whose values are data (printed or stored bytes the CLI never opens). */
+/** The tasks CLI flags whose values are data on every modeled verb (printed or stored bytes the CLI never opens: the report digest and section); the base set the positional-collecting verbs keep unchanged, so a data spelling outside it on those verbs stays unlisted and collapses. */
 const TASKS_DATA_FLAGS: ReadonlySet<string> = new Set(["--digest", "--section"]);
 
-/** The tasks CLI flags whose values are operands (roots and identity paths the CLI resolves). */
-const TASKS_OPERAND_FLAGS: ReadonlySet<string> = new Set(["--dir", "--slug", "--from"]);
+/** The data flags a single verb admits (new's --name, --status, and --priority values: stored bytes the CLI never opens, task names carrying path-like text by design). The class is per verb on purpose: new is the one modeled verb whose CLI parser dies on an unknown flag before any file open, so its extra data spellings cannot reach the shifted-positional read a positional-collecting verb (report, edit, show, log) offers; the operand and boolean classes stay verb-agnostic because they are shift-safe (an operand value keeps gating under any positional shift, the boolean skips only itself). */
+const TASKS_VERB_DATA_FLAGS: Readonly<Record<string, ReadonlySet<string>>> = {
+	new: new Set(["--name", "--status", "--priority"]),
+};
+
+/** The tasks CLI flags whose values are operands (board roots, the project board pin, and the --id and --generation identity operands the CLI resolves). */
+const TASKS_OPERAND_FLAGS: ReadonlySet<string> = new Set(["--dir", "--slug", "--from", "--project", "--id", "--generation"]);
+
+/** The valueless tasks CLI flags that skip only themselves (a boolean-class admission: the token extracts nothing and consumes nothing); an inline = spelling stays unlisted and collapses. */
+const TASKS_BOOLEAN_FLAGS: ReadonlySet<string> = new Set(["--force"]);
+
+/** The tasks CLI flag spellings that admit an inline = value, derived from the data and operand sets at module scope so the tables and this pattern cannot drift; the boolean class stays out by design (a --force= spelling stays unlisted and the command collapses to the default extraction). */
+const TASKS_INLINE_FLAG_PATTERN = new RegExp(
+	`^(--(?:${[...TASKS_DATA_FLAGS, ...TASKS_OPERAND_FLAGS, ...Object.values(TASKS_VERB_DATA_FLAGS).flatMap((flags) => [...flags])].map((flag) => flag.slice(2)).join("|")})=)(.*)$`,
+);
+
+/** Whether a tasks verb admits a flag spelling as data: the base set on every modeled verb, plus the per-verb record (new alone today). */
+function tasksAdmitsDataFlag(verb: string, flag: string): boolean {
+	return TASKS_DATA_FLAGS.has(flag) || (TASKS_VERB_DATA_FLAGS[verb]?.has(flag) ?? false);
+}
 
 /**
  * Argument roles for the tasks CLI (the EXT-52-1 vocabulary), verb-
  * keyed: the taskfile positional stays an operand on every modeled
  * verb; log message positionals are data (the board-write idiom the
  * acceptance driver names); report positionals after the taskfile are
- * body file arguments and stay operands; edit and show carry no
+ * body file arguments and stay operands; set positionals after the
+ * taskfile are Key=Value pairs and are data (Status Reason values
+ * carry path-like text the CLI stores verbatim); new carries no
+ * positionals (the CLI refuses one) and edit and show carry no
  * message argument, so extra positionals keep extracting (fail-
- * closed). --dir, --slug, and --from values stay operands; --digest
- * and --section values are data. Fail-closed: an unlisted verb
- * collapses the command (null), and an unlisted flag spelling
+ * closed). --dir, --slug, and --from values stay operands; --project
+ * (the board pin, a project name the CLI resolves structurally and
+ * never opens) joins them so a path-like value still gates; --id and
+ * --generation are identity operands the same way. --digest and
+ * --section values are data on every modeled verb; new's --name,
+ * --status, and --priority values are data on new alone: new's CLI
+ * parser dies on an unknown flag before any file open, while report,
+ * edit, show, and log collect an unknown flag as a positional and
+ * keep parsing, so on those verbs a data spelling outside the base
+ * set stays unlisted and collapses the command to an ask instead of
+ * exempting a path the CLI would read (stored bytes either way; task
+ * names carry path-like text by design and the CLI never opens one);
+ * --force is a valueless boolean
+ * whose token extracts nothing and consumes nothing, its inline =
+ * spelling staying unlisted and collapsing. Fail-closed: an unlisted
+ * verb collapses the command (null), and an unlisted flag spelling
  * collapses the command (null), because positional roles shift under
  * flag accounting the table does not carry and an unconsumed value
  * would read as a message positional.
@@ -2235,7 +2276,7 @@ function tasksArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
 				roles[i].extract = false;
 				continue;
 			}
-			if (TASKS_DATA_FLAGS.has(text)) {
+			if (tasksAdmitsDataFlag(verb, text)) {
 				roles[i].extract = false;
 				pending = "data";
 				continue;
@@ -2245,10 +2286,17 @@ function tasksArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
 				pending = "operand";
 				continue;
 			}
+			if (TASKS_BOOLEAN_FLAGS.has(text)) {
+				roles[i].extract = false;
+				continue;
+			}
 			if (text.startsWith("--")) {
-				const inline = /^(--(?:digest|section|dir|slug|from)=)(.*)$/.exec(text);
+				const inline = TASKS_INLINE_FLAG_PATTERN.exec(text);
 				if (inline === null) return null;
-				roles[i].extract = inline[1].startsWith("--dir=") || inline[1].startsWith("--slug=") || inline[1].startsWith("--from=");
+				const flag = inline[1].slice(0, -1);
+				const isOperand = TASKS_OPERAND_FLAGS.has(flag);
+				if (!isOperand && !tasksAdmitsDataFlag(verb, flag)) return null;
+				roles[i].extract = isOperand;
 				continue;
 			}
 			return null;
@@ -2257,7 +2305,7 @@ function tasksArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
 			positionalIndex = 1;
 			continue;
 		}
-		if (verb === "log") roles[i].extract = false;
+		if (verb === "log" || verb === "set") roles[i].extract = false;
 	}
 	return roles;
 }

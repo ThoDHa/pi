@@ -3135,6 +3135,122 @@ try {
 		"ask",
 	);
 
+	// --- TASKS-14-2: the --project board pin admission and the --------
+	// --- filing idiom verbs (new, set) ---------------------------------
+	// The tasks argument-role tables admit the --project board pin in
+	// spaced and inline = forms (an operand: its path-like value still
+	// gates), so board writes from any cwd carrying path-bearing message
+	// and digest text pass headless with the flag. The modeled verbs
+	// widen to the filing idiom's write verbs with their argument-role
+	// proofs: new's --name, --status, and --priority values are data on
+	// new alone (stored bytes the CLI never opens; new is the one
+	// modeled verb whose CLI parser dies on an unknown flag before any
+	// open, so the positional-collecting verbs keep the base data set
+	// and a data spelling they do not carry collapses to an ask), its
+	// --id is an identity
+	// operand, and its --force is a valueless boolean that extracts
+	// nothing and consumes nothing; set's taskfile positional stays an
+	// operand, its Key=Value positionals are data (Status Reason values
+	// carry path-like text), and its --generation is an identity
+	// operand. The fail-closed pins above stay green: an unlisted verb
+	// or flag spelling, new and set included, still keeps the current
+	// extraction.
+
+	// the --project admission: spaced and inline forms, board-write
+	// idioms with path-bearing data text, classification inertness
+	const projectLog = `tasks log --dir ${boardDir} --project tasks EXT-52-file.md --from worker 'the report names ${outsideDir}/fence.md inside prose'`;
+	const projectReport = `tasks report --dir ${boardDir} --project=tasks EXT-52-file.md --slug final-report --from worker --digest 'the digest names ${outsideDir}/fence.md'`;
+	check(
+		"a tasks log carrying the --project board pin passes headless (board write from any cwd)",
+		(await bashGate({ input: { command: projectLog }, hasUI: false })).action,
+		"pass",
+	);
+	check(
+		"the --project board pin stays an operand while the message extracts none (classification inertness)",
+		JSON.stringify((await scan(projectLog)).operands),
+		JSON.stringify([boardDir]),
+	);
+	check(
+		"a tasks report carrying the inline --project= board pin passes headless",
+		(await bashGate({ input: { command: projectReport }, hasUI: false })).action,
+		"pass",
+	);
+	check(
+		"the inline --project= board pin extracts its value inertly and the digest extracts none (classification inertness)",
+		JSON.stringify((await scan(projectReport)).operands),
+		JSON.stringify([boardDir]),
+	);
+
+	// the new verb shape: data flags carry path-like text headlessly, the
+	// --force boolean consumes nothing, and the --id identity operand
+	// gates an out-of-scope value
+	check(
+		"a tasks new with the filing idiom flags passes headless (name, status, and priority are data)",
+		(await bashGate({ input: { command: `tasks new --dir ${boardDir} --project tasks --id TASKS-99 --name 'the task names ${outsideDir}/fence.md in prose' --status Ready --priority Medium` }, hasUI: false })).action,
+		"pass",
+	);
+	check(
+		"a tasks new --force boolean skips itself and the parse continues (the valueless admission)",
+		(await bashGate({ input: { command: `tasks new --dir ${boardDir} --project tasks --force --id TASKS-99 --name 'the task names ${outsideDir}/fence.md in prose'` }, hasUI: false })).action,
+		"pass",
+	);
+	check(
+		"a tasks new --id identity operand stays an operand (an out-of-scope identity value asks)",
+		(await bashGate({ input: { command: `tasks new --dir ${boardDir} --id ${outsideDir}/TASK-out.md --name 'clean name'` } })).action,
+		"ask",
+	);
+
+	// the set verb shape: Key=Value positionals after the taskfile are
+	// data, the taskfile positional and the --generation identity operand
+	// stay operands
+	check(
+		"a tasks set with Key=Value positionals passes headless (the pairs are data)",
+		(await bashGate({ input: { command: `tasks set --dir ${boardDir} --project tasks EXT-52-file.md 'Status=Done' 'Status Reason=superseded by ${outsideDir}/fence.md notes' --generation host-1234-abcdef` }, hasUI: false })).action,
+		"pass",
+	);
+	check(
+		"the tasks set Key=Value pair extracts no operand (classification inertness)",
+		JSON.stringify((await scan(`tasks set --dir ${boardDir} --project tasks EXT-52-file.md 'Status Reason=superseded by ${outsideDir}/fence.md notes'`)).operands),
+		JSON.stringify([boardDir]),
+	);
+	check(
+		"a tasks set taskfile positional stays an operand (an out-of-scope task file asks)",
+		(await bashGate({ input: { command: `tasks set --dir ${boardDir} ${outsideDir}/EXT-out.md 'Status=Done'` } })).action,
+		"ask",
+	);
+	check(
+		"a tasks set --generation identity operand stays an operand (an out-of-scope token asks)",
+		(await bashGate({ input: { command: `tasks set --dir ${boardDir} EXT-52-file.md 'Status=Done' --generation ${outsideDir}/token` } })).action,
+		"ask",
+	);
+
+	// the fix round: the data class admits per verb. New is the one
+	// modeled verb whose CLI parser dies on an unknown flag before any
+	// file open; report, edit, show, and log collect an unknown flag as
+	// a positional and keep parsing, so a data spelling outside their
+	// base set stays unlisted there and collapses the command to an
+	// ask. The pins: the shifted-positional read the review traced
+	// defeats (report with new's --name spelling asks, and a regression
+	// reclassifying the data class verb-agnostic turns this pin red),
+	// the --project operand's ask half (a path-like project value gates
+	// under any future reclassification), and the deliberate --force=
+	// exclusion (the boolean class admits only the bare token).
+	check(
+		"a tasks report carrying new's --name data spelling asks (the per-verb data admission defeats the shifted-positional read)",
+		(await bashGate({ input: { command: `tasks report --project tasks --name ${outsideDir}/secret.md --slug ok-slug --digest line` } })).action,
+		"ask",
+	);
+	check(
+		"a tasks log carrying a path-like --project value asks (the board pin stays an operand under any reclassification)",
+		(await bashGate({ input: { command: `tasks log --dir ${boardDir} --project ${outsideDir}/proj EXT-52-file.md --from worker 'clean message'` } })).action,
+		"ask",
+	);
+	check(
+		"a tasks new --force= spelling keeps its glued value extracting (the boolean class admits only the bare token, the inline = form stays unlisted)",
+		(await bashGate({ input: { command: `tasks new --dir ${boardDir} --force=${outsideDir}/probe --name 'clean name'` } })).action,
+		"ask",
+	);
+
 	// the grep and rg pattern closure: the pattern positional and the -e
 	// and --regexp values are matched text the tool never opens, never
 	// executes, and never re-emits, so they extract no operands, while
