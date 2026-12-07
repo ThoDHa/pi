@@ -85,9 +85,16 @@
  * the tasks CLI, verb-keyed (log message and report digest values are
  * data; the taskfile positional, the --dir value, and the report body
  * file argument stay operands; an unlisted verb or flag spelling keeps
- * the current extraction, so drift degrades to an ask). printf, awk,
- * and git stay unmodeled with the recorded reasons (format synthesis
- * escapes, interpreter code, subcommand-dependent roles). The
+ * the current extraction, so drift degrades to an ask), and the git
+ * staging family (EXT-60, the user charter ruling that git actions are
+ * not file access): the modeled message verbs commit, tag, merge, and
+ * stash push/save classify their -m/--message values as message data
+ * under git's parse-options cluster semantics, while every path
+ * operand keeps extracting and gating exactly as before (the confirmed
+ * boundary), and a colon-leading magic pathspec asks family-wide
+ * because it can spell the repository root the scan cannot resolve;
+ * printf and awk stay unmodeled with the recorded reasons (format
+ * synthesis escapes, interpreter code). The
  * 2026-11-29 23:50 user directive is the acceptance driver: fencing
  * matches command plus file path, so a path reference in a data-
  * argument position passes while a real operand position gates. The
@@ -175,6 +182,30 @@ export interface BashScanResult {
 	envVector: string | null;
 	/** Set when a cd/pushd names no lexically resolvable target (bare cd, -, option-only). */
 	cdAsk: string | null;
+	/**
+	 * Set when a git word stream carries a colon-leading argument token
+	 * (EXT-60): a magic pathspec can spell the repository root, which
+	 * the scan cannot resolve, so the consumer asks with this detail.
+	 * The streams consulted are the top-level git identity (modeled
+	 * message-data roles skip), interposer-stripped streams whose
+	 * stripped spelling reaches the git identity, and executor-payload
+	 * piece streams whose stripped spelling reaches the git identity.
+	 * The strip consumes only command/env/nohup/nice/timeout/exec words
+	 * plus the duration token a timeout identity positions before its
+	 * command, and stops at any other word, assignments and flags
+	 * included, so an early stop stays uncovered even when execution
+	 * would reach git: env assignment words (env FOO=bar git add :/
+	 * passes; the shell-assignment form FOO=bar git add :/ asks
+	 * because its identity is git there), flag-carrying interposer
+	 * spellings (timeout -k 5, timeout --preserve-status, nice -n 5),
+	 * composite durations (timeout 1h30m), cross-token executor
+	 * payloads (eval git add :/ passes; the quoted single-token form
+	 * asks), and wrappers outside the vocabulary (watch git add :/
+	 * passes; sudo is caught by the superuser danger floor, not this
+	 * walk). Optional like the other provenance fields so suite scan
+	 * injections stay valid; an absent value reads as null.
+	 */
+	gitMagicPathspecAsk?: string | null;
 	/** Path-like operands in walk order, deduped; empty under substitution or bail. */
 	operands: string[];
 	/**
@@ -501,7 +532,23 @@ const SED_INLINE_FILE = /^--file=(.+)$/;
  * - git: only the ls-files subcommand, whose plain output is tracked
  *   paths under the session cwd. Magic pathspec operands (a leading
  *   :) can spell the repo root and emit paths outside the cwd
- *   subtree, so any colon-leading operand disqualifies. The emitter
+ *   subtree, so any colon-leading operand disqualifies; the same
+ *   spelling now asks before this bounded classification is even
+ *   consulted (the EXT-60 gitMagicPathspecAsk scan field) on the
+ *   top-level git identity, on interposer-stripped streams whose
+ *   stripped spelling reaches git, and on executor-payload piece
+ *   streams reaching git. The strip consumes only
+ *   command/env/nohup/nice/timeout/exec words plus the duration
+ *   token a timeout identity positions, and stops at any other
+ *   word, assignments and flags included. Uncovered residual: env
+ *   assignment words before git (env FOO=bar git add :/ passes,
+ *   while the shell-assignment form FOO=bar git add :/ asks),
+ *   flag-carrying interposer spellings (timeout -k 5, timeout
+ *   --preserve-status, nice -n 5), composite durations (timeout
+ *   1h30m), cross-token executor payloads (eval git add :/ passes,
+ *   the quoted single-token form asks), and wrappers outside the
+ *   vocabulary (watch git add :/ passes; sudo is caught by the
+ *   superuser danger floor). The emitter
  *   flags floor by root: --format interpolates %xXX hex bytes and
  *   index field values into the emission (a format spelling no slash
  *   emits one), --eol reads file bytes and formats their
@@ -748,6 +795,8 @@ interface ScanAccumulator {
 	envVector: string | null;
 	envVectorPosture: "assignment" | "env spelling" | null;
 	cdAsk: string | null;
+	/** The colon-leading git magic-pathspec ask detail (EXT-60), null until a git word stream (top level, interposer-stripped, or executor payload) carries one; top-level message-data roles skip. */
+	gitMagicPathspecAsk: string | null;
 	operands: string[];
 	operandPositions: Record<string, string>;
 	substitutionKinds: string[];
@@ -2213,6 +2262,212 @@ function tasksArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
 	return roles;
 }
 
+/** The git global flags whose value (the spaced next token or the inline =-tail) the subcommand walk steps over; their values still extract through the roles the modeled verbs return. */
+const GIT_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
+	"-C", "--git-dir", "--work-tree", "--namespace", "--exec-path", "-c", "--config-env", "--attr-source",
+]);
+
+/** The valueless git global flags that skip only themselves in the subcommand walk; any other pre-subcommand dash token collapses the walk to null. */
+const GIT_GLOBAL_FLAGLESS_FLAGS: ReadonlySet<string> = new Set([
+	"-p", "--paginate", "--no-pager", "--no-replace-objects", "--bare", "--no-optional-locks",
+	"--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs", "--literal-pathspecs",
+]);
+
+/** The git verbs whose -m/--message values are message data (EXT-60); any other subcommand keeps the current extraction. */
+const GIT_MESSAGE_VERBS: ReadonlySet<string> = new Set(["commit", "tag", "merge", "stash"]);
+
+/** The extraction position for a value-taking git flag's glued cluster tail (the fix round): the tail is that flag's value in git, so it gates as the file or object the flag names. */
+const GIT_FLAG_VALUE_POSITION = "a git flag value";
+
+/** Valueless single-dash letters per modeled message verb; the parse-options cluster doctrine advances past them, and a spaced optional-value letter binds nothing, matching git. */
+const GIT_MESSAGE_VERB_VALUELESS_LETTERS: Record<string, string> = {
+	commit: "aeinoqsuvS",
+	tag: "asdvnlfe",
+	merge: "nqve",
+	stash: "pkuaq",
+};
+
+/** Optional-value single-dash letters per modeled message verb (commit -u/--untracked-files, -S/--gpg-sign, tag -n/--num): parse-options binds such a letter's GLUED cluster tail as its value, so a multi-letter cluster carrying one collapses to null, while a lone spelling binds nothing and advances. */
+const GIT_MESSAGE_VERB_OPTIONAL_LETTERS: Record<string, string> = {
+	commit: "uS",
+	tag: "n",
+	merge: "",
+	stash: "",
+};
+
+/** Value-taking single-dash letters per modeled message verb; the first one in a cluster consumes the cluster tail as its value, and only m marks that value message data; m with an empty tail also consumes the next argument as message data. A non-m letter with an empty tail consumes nothing further: the model does not consume the next argv for a required value where real git parse-options does, so a following -m carves the token after it as message data (`git commit -F -m ../outside/f` passes); the divergence routes to EXT-66, the git parse lane. */
+const GIT_MESSAGE_VERB_VALUE_LETTERS: Record<string, string> = {
+	commit: "CcFmt",
+	tag: "mFu",
+	merge: "msX",
+	stash: "m",
+};
+
+/**
+ * Argument roles for the git family (EXT-60), the confirmed boundary:
+ * ambient-repo git subcommands stay outside the fence's path charter,
+ * and the one ask class live ambient-git traffic hit was path-like
+ * text inside message values, so the modeled message verbs (commit,
+ * tag, merge, and stash with its push/save action word) classify
+ * their -m/--message values as message data. Everything else keeps
+ * today's default extraction: spaced and =-joined -C, --git-dir,
+ * --work-tree, and -F values, pathspec positionals, and the =-joined
+ * pieces of unlisted long flags all extract and gate, which is the
+ * ruled boundary; a value-taking letter's glued cluster tail is that
+ * letter's value in git, so the tail extracts as a git flag value
+ * (the fix round) and the boundary holds for glued spellings too.
+ * The subcommand walk is parse-only and fail-
+ * closed: valueless globals skip themselves, listed value-taking
+ * globals skip their spaced or inline value, and any other dash-
+ * leading token before the subcommand collapses the command to null
+ * (today's extraction), so drift degrades to over-ask, never silent-
+ * allow. The cluster rule follows git's parse-options semantics
+ * letter by letter: valueless letters advance, the first value-taking
+ * letter consumes the cluster tail as its value (m with an empty tail
+ * also consumes the next argument, as message data), a non-m letter's
+ * glued tail extracts as a git flag value while m's tail is message
+ * data, and an unlisted letter anywhere collapses the command to
+ * null, so `git commit -am 'msg'` carves the message while
+ * `git commit -Fm ../outside` keeps the positional a gated pathspec.
+ * A non-m letter with an empty tail consumes nothing further: the
+ * model does not consume the next argv for a required value where
+ * real git parse-options does, so a following -m carves the token
+ * after it as message data (`git commit -F -m ../outside/f` passes);
+ * the divergence routes to EXT-66, the git parse lane. An
+ * optional-value letter (commit
+ * -u, -S; tag -n) inside a
+ * multi-letter cluster binds its glued tail under parse-options, so
+ * such a cluster collapses too: `git commit -um ../outside` keeps the
+ * positional a gated pathspec instead of reading as message data.
+ * Unmodeled subcommands, including stash actions other than
+ * push/save, return null.
+ */
+function gitArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
+	const roles: ArgExtractionRole[] = argTokens.map(() => ({ extract: true, extraPieces: [], position: null }));
+	let verb: string | null = null;
+	let verbIndex = -1;
+	let index = 0;
+	while (index < argTokens.length) {
+		const text = argTokens[index].text;
+		if (!text.startsWith("-")) {
+			verb = text;
+			verbIndex = index;
+			break;
+		}
+		if (GIT_GLOBAL_FLAGLESS_FLAGS.has(text)) {
+			index++;
+			continue;
+		}
+		if (GIT_GLOBAL_VALUE_FLAGS.has(text)) {
+			index += 2;
+			continue;
+		}
+		const eq = text.indexOf("=");
+		if (eq > 0 && GIT_GLOBAL_VALUE_FLAGS.has(text.slice(0, eq))) {
+			index++;
+			continue;
+		}
+		return null;
+	}
+	if (verb === null || !GIT_MESSAGE_VERBS.has(verb)) return null;
+	let scanStart = verbIndex + 1;
+	if (verb === "stash") {
+		const action = argTokens[scanStart]?.text;
+		if (action !== "push" && action !== "save") return null;
+		scanStart++;
+	}
+	const valueless = GIT_MESSAGE_VERB_VALUELESS_LETTERS[verb] ?? "";
+	const valueTaking = GIT_MESSAGE_VERB_VALUE_LETTERS[verb] ?? "";
+	const optional = GIT_MESSAGE_VERB_OPTIONAL_LETTERS[verb] ?? "";
+	let pendingMessage = false;
+	for (let i = scanStart; i < argTokens.length; i++) {
+		const text = argTokens[i].text;
+		if (pendingMessage) {
+			roles[i].extract = false;
+			pendingMessage = false;
+			continue;
+		}
+		if (!text.startsWith("-")) continue;
+		if (text === "--") break;
+		if (text.startsWith("--")) {
+			if (text === "--message") {
+				roles[i].extract = false;
+				pendingMessage = true;
+			} else if (text.startsWith("--message=")) {
+				roles[i].extract = false;
+			}
+			continue;
+		}
+		const letters = text.slice(1);
+		let clusterTakesNext = false;
+		for (let j = 0; j < letters.length; j++) {
+			const letter = letters[j];
+			if (letters.length > 1 && optional.includes(letter)) return null;
+			if (valueless.includes(letter)) continue;
+			if (valueTaking.includes(letter)) {
+				if (letter === "m") {
+					roles[i].extract = false;
+					if (letters.slice(j + 1) === "") clusterTakesNext = true;
+				} else if (j + 1 < letters.length) {
+					roles[i].extract = false;
+					roles[i].extraPieces.push({ text: letters.slice(j + 1), position: GIT_FLAG_VALUE_POSITION });
+				}
+				break;
+			}
+			return null;
+		}
+		if (letters.length === 0) return null;
+		if (clusterTakesNext) pendingMessage = true;
+	}
+	return roles;
+}
+
+/** The ask detail for a colon-leading git magic-pathspec token, shared by the top-level detector and the stripped-stream walk. */
+function gitMagicPathspecAskDetail(word: string): string {
+	return `git argument "${word}" is a colon-leading magic pathspec, which can spell the repository root the scan cannot resolve; approve interactively or spell the pathspec explicitly`;
+}
+
+/** The duration token a timeout spelling positions before its command: a bare or unit-suffixed number (5, 10s, 0.5m). A bare-integer duration parses as a number node, so the top-level argument stream may not carry it at all. */
+const TIMEOUT_DURATION_PATTERN = /^\d+(?:\.\d+)?[smhd]?$/;
+
+/**
+ * The colon-leading magic-pathspec ask over one git word stream (the
+ * EXT-60 fix round): the walk strips the leading BASH_INTERPOSER_WORDS
+ * identities (command, env, nohup, nice, timeout, exec), plus, when
+ * bindsLeadingDuration holds, the duration token a timeout identity
+ * positions before its command (a stream hung from the timeout
+ * identity itself; a payload stream is self-contained, so its nested
+ * interposer words and timeout durations strip inside the while
+ * walk), and when the stripped spelling reaches the git identity it
+ * asks on the first colon-leading token that follows. The strip stops
+ * at any word outside that closed vocabulary, assignments and flags
+ * included, and an early stop stays uncovered even when execution
+ * would reach git: env assignment words (env FOO=bar git add :/
+ * passes; the shell-assignment form FOO=bar git add :/ asks because
+ * its identity is git there), flag-carrying interposer spellings
+ * (timeout -k 5, timeout --preserve-status, nice -n 5), composite
+ * durations (timeout 1h30m), cross-token executor payloads (the
+ * caller forms one piece stream per executor argument token, so eval
+ * git add :/ passes while the quoted single-token form asks), and
+ * wrappers outside the vocabulary (watch git add :/ passes; sudo is
+ * caught by the superuser danger floor, not this walk). The ask
+ * detail names the raw token.
+ */
+function gitColonMagicPathspecAsk(bindsLeadingDuration: boolean, words: string[]): string | null {
+	let index = 0;
+	if (bindsLeadingDuration && index < words.length && TIMEOUT_DURATION_PATTERN.test(words[index])) index++;
+	while (index < words.length && BASH_INTERPOSER_WORDS.has(bashExecutorTokenIdentity(words[index]))) {
+		const interposer = bashExecutorTokenIdentity(words[index]);
+		index++;
+		if (interposer === "timeout" && index < words.length && TIMEOUT_DURATION_PATTERN.test(words[index])) index++;
+	}
+	if (index >= words.length || bashExecutorTokenIdentity(words[index]) !== "git") return null;
+	for (let i = index + 1; i < words.length; i++) {
+		if (words[i].startsWith(":")) return gitMagicPathspecAskDetail(words[i]);
+	}
+	return null;
+}
+
 /**
  * The per-command argument-role table (EXT-52-1): the sed closure
  * generalized. Returns one role per argument token for a modeled
@@ -2220,6 +2475,8 @@ function tasksArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
  * null keeps the current all-path-like-text extraction unchanged.
  * Every entry carries its threat-model proof in its own doc comment;
  * the dispatch-level default is the proof for the unmodeled remainder.
+ * The git family joins in EXT-60 with the message-verb carve-out and
+ * fail-closed walk gitArgRoles documents.
  */
 function commandArgRoles(identity: string, argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
 	if (identity === "sed") return sedArgRoles(argTokens);
@@ -2228,6 +2485,7 @@ function commandArgRoles(identity: string, argTokens: ArgumentToken[]): ArgExtra
 	if (identity === "tr") return trArgRoles(argTokens);
 	if (identity === "echo") return echoArgRoles(argTokens);
 	if (identity === "tasks") return tasksArgRoles(argTokens);
+	if (identity === "git") return gitArgRoles(argTokens);
 	return null;
 }
 
@@ -2400,6 +2658,48 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 	detectCdTarget(cdPieces, acc);
 
 	const roles = commandArgRoles(identity, argTokens);
+	// The git magic-pathspec ask (EXT-60) runs family-wide and data-
+	// role-aware over the top-level git identity, and rides the same
+	// ask over interposer-stripped and executor-payload word streams
+	// whose stripped spelling reaches git (the fix round): a
+	// colon-leading argument can spell the repository root, which the
+	// scan cannot resolve, so it asks whether or not the verb is
+	// modeled, while a modeled message value beginning with a colon
+	// stays data and skips at the top level; the stripped and payload
+	// streams carry no modeled data roles and ask on every
+	// colon-leading token. The strip consumes only
+	// command/env/nohup/nice/timeout/exec words plus the duration
+	// token a timeout identity positions and stops at any other word,
+	// assignments and flags included, so the uncovered residual is an
+	// early stop even when execution would reach git: env assignment
+	// words (env FOO=bar git add :/ passes; the shell-assignment form
+	// FOO=bar git add :/ asks), flag-carrying interposer spellings
+	// (timeout -k 5, timeout --preserve-status, nice -n 5), composite
+	// durations (timeout 1h30m), cross-token executor payloads (eval
+	// git add :/ passes; the quoted single-token form asks), and
+	// wrappers outside the vocabulary (watch git add :/ passes; sudo
+	// is caught by the superuser danger floor, not this ask).
+	if (acc.gitMagicPathspecAsk === null) {
+		if (identity === "git") {
+			for (let i = 0; i < argTokens.length; i++) {
+				if (!argTokens[i].text.startsWith(":")) continue;
+				if (roles !== null && !roles[i].extract) continue;
+				acc.gitMagicPathspecAsk = gitMagicPathspecAskDetail(argTokens[i].text);
+				break;
+			}
+		} else if (BASH_INTERPOSER_WORDS.has(identity)) {
+			acc.gitMagicPathspecAsk = gitColonMagicPathspecAsk(identity === "timeout", argTokens.map((token) => token.text));
+		}
+		if (acc.executor && acc.gitMagicPathspecAsk === null) {
+			for (const token of argTokens) {
+				const ask = gitColonMagicPathspecAsk(false, token.pieces);
+				if (ask !== null) {
+					acc.gitMagicPathspecAsk = ask;
+					break;
+				}
+			}
+		}
+	}
 	for (let i = 0; i < argTokens.length; i++) {
 		if (roles && !roles[i].extract) {
 			for (const extra of roles[i].extraPieces) pushOperand(acc, extra.text, extra.position);
@@ -2869,6 +3169,7 @@ function walkTree(rootNode: BashSyntaxNode, source: string): ScanAccumulator {
 		envVector: null,
 		envVectorPosture: null,
 		cdAsk: null,
+		gitMagicPathspecAsk: null,
 		operands: [],
 		operandPositions: {},
 		substitutionKinds: [],
@@ -2889,7 +3190,8 @@ function walkTree(rootNode: BashSyntaxNode, source: string): ScanAccumulator {
  * substitution (with the expansion kinds behind the flag, and the
  * proven-bounded substitution sites the EXT-40 classification cleared),
  * executor, interposition, the execution-vector name and posture,
- * operands with their extraction-position provenance, cdAsk, the seam
+ * operands with their extraction-position provenance, cdAsk, the git
+ * magic-pathspec ask (EXT-60), the seam
  * contract (EXT-52-1), and the danger trigger classes (EXT-52-2). The
  * assembly (assembleScanVerdict) mirrors the lexical scanner's decision
  * order, the confined-rm exemption classifies over the same tree, and
@@ -2933,7 +3235,7 @@ export async function runBashScan(command: string): Promise<BashScanResult> {
  * floor. The danger classes ride the accumulator on every branch and
  * merge through withProvenance after the danger re-parse.
  */
-function assembleScanVerdict(acc: ScanAccumulator, command: string): Omit<BashScanResult, "operandPositions" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds" | "dangerClasses"> {
+function assembleScanVerdict(acc: ScanAccumulator, command: string): Omit<BashScanResult, "operandPositions" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds" | "dangerClasses" | "gitMagicPathspecAsk"> {
 	if (acc.interposed !== null) {
 		return { substitution: acc.substitution, executor: acc.executor, bail: acc.bail, envVector: acc.envVector, envVectorPosture: acc.envVectorPosture, cdAsk: null, operands: [], interposed: acc.interposed };
 	}
@@ -2956,7 +3258,7 @@ function assembleScanVerdict(acc: ScanAccumulator, command: string): Omit<BashSc
  */
 function withProvenance(
 	acc: ScanAccumulator,
-	shape: Omit<BashScanResult, "operandPositions" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds" | "dangerClasses">,
+	shape: Omit<BashScanResult, "operandPositions" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds" | "dangerClasses" | "gitMagicPathspecAsk">,
 ): BashScanResult {
-	return { ...shape, operandPositions: acc.operandPositions, substitutionKinds: acc.substitutionKinds, boundedSubstitutions: acc.boundedSubstitutions, seamFeeds: acc.seamFeeds, dangerClasses: acc.dangerClasses };
+	return { ...shape, operandPositions: acc.operandPositions, substitutionKinds: acc.substitutionKinds, boundedSubstitutions: acc.boundedSubstitutions, seamFeeds: acc.seamFeeds, dangerClasses: acc.dangerClasses, gitMagicPathspecAsk: acc.gitMagicPathspecAsk };
 }

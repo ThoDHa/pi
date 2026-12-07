@@ -1522,6 +1522,77 @@ try {
 	);
 	check("bare-word-only command passes", (await bashGate({ input: { command: "echo hello" } })).action, "pass");
 	check("git status passes", (await bashGate({ input: { command: "git status --short" } })).action, "pass");
+	// EXT-60: the local git staging family passes unfenced (the user
+	// charter ruling: git actions are not file access; the fence's
+	// charter is stopping reads and writes outside the cwd and the
+	// allowed roots, and git mediates repository state through its own
+	// machinery). The message-verb carve-out admits the live commit
+	// idiom: a message citing out-of-scope paths is message data, not
+	// an operand. Red-first battery observed at base c2f9ecc: every pin
+	// below asked at base except the colon-message guard, which passed
+	// (its guard target is the magic-pathspec ask landing beside the
+	// boundary pins below).
+	const ext60Message = "fix: cites ../reports/EXT-60/01-planning.md";
+	check(
+		"git commit -m passes with a message citing a reports link and an absolute outside path",
+		(await bashGate({ input: { command: `git commit -m '${ext60Message} and ${outsideDir}/fence.md'` } })).action,
+		"pass",
+	);
+	check(
+		"git commit -am passes with an out-of-scope-citing message",
+		(await bashGate({ input: { command: `git commit -am '${ext60Message}'` } })).action,
+		"pass",
+	);
+	check(
+		"git commit --message= passes with an out-of-scope-citing message",
+		(await bashGate({ input: { command: `git commit --message='${ext60Message}'` } })).action,
+		"pass",
+	);
+	check(
+		"git commit --message passes with an out-of-scope-citing message",
+		(await bashGate({ input: { command: `git commit --message '${ext60Message}'` } })).action,
+		"pass",
+	);
+	check(
+		"git tag -a -m passes with an out-of-scope-citing message",
+		(await bashGate({ input: { command: `git tag -a v1 -m '${ext60Message}'` } })).action,
+		"pass",
+	);
+	check(
+		"git merge -m passes with an out-of-scope-citing message",
+		(await bashGate({ input: { command: `git merge -m '${ext60Message}'` } })).action,
+		"pass",
+	);
+	check(
+		"git stash push -m passes with an out-of-scope-citing message",
+		(await bashGate({ input: { command: `git stash push -m '${ext60Message}'` } })).action,
+		"pass",
+	);
+	check(
+		"git --no-pager commit -m passes with an out-of-scope-citing message",
+		(await bashGate({ input: { command: `git --no-pager commit -m '${ext60Message}'` } })).action,
+		"pass",
+	);
+	check(
+		"git -c core.editor=x commit -m passes with an out-of-scope-citing message",
+		(await bashGate({ input: { command: `git -c core.editor=x commit -m '${ext60Message}'` } })).action,
+		"pass",
+	);
+	check(
+		"git -C inside the scope passes beside a carved message",
+		(await bashGate({ input: { command: `git -C ${cwdDir} commit -m '${ext60Message}'` } })).action,
+		"pass",
+	);
+	check(
+		"the git add compound passes with an out-of-scope-citing commit message",
+		(await bashGate({ input: { command: `git add inside/file.txt && git commit -m '${ext60Message}'` } })).action,
+		"pass",
+	);
+	check(
+		"git commit -m passes with a colon-leading message (the magic ask skips message data)",
+		(await bashGate({ input: { command: "git commit -m ':/ colon-leading message'" } })).action,
+		"pass",
+	);
 	check("relative-only operand passes", (await bashGate({ input: { command: "cat inside/file.txt" } })).action, "pass");
 	check("cd within the cwd subtree passes", (await bashGate({ input: { command: "cd inside" } })).action, "pass");
 	check(
@@ -1606,6 +1677,128 @@ try {
 		"ask",
 	);
 	check("option value in scope passes", (await bashGate({ input: { command: "tool --config=inside/app.conf" } })).action, "pass");
+	// EXT-60 boundary pins: the confirmed boundary keeps every git path
+	// operand outside the cwd subtree or the allowed roots fenced
+	// exactly like any other out-of-scope access, through the unchanged
+	// generic extraction; green at base, pinned as regression guards.
+	check(
+		"git -C outside the scope asks",
+		(await bashGate({ input: { command: `git -C ${outsideDir} status` } })).action,
+		"ask",
+	);
+	check(
+		"git --git-dir= outside the scope asks",
+		(await bashGate({ input: { command: `git --git-dir=${outsideDir}/.git status` } })).action,
+		"ask",
+	);
+	check(
+		"git --work-tree outside the scope asks",
+		(await bashGate({ input: { command: `git --work-tree ${outsideDir} status` } })).action,
+		"ask",
+	);
+	check(
+		"git add with an out-of-scope pathspec asks",
+		(await bashGate({ input: { command: `git add ${outsideDir}/fence.md` } })).action,
+		"ask",
+	);
+	check(
+		"git commit with an out-of-scope pathspec beside a carved message asks",
+		(await bashGate({ input: { command: `git commit -m ok ${outsideDir}/fence.md` } })).action,
+		"ask",
+	);
+	check(
+		"git commit -F with an out-of-scope message file asks",
+		(await bashGate({ input: { command: `git commit -F ${outsideDir}/msg.txt` } })).action,
+		"ask",
+	);
+	check(
+		"git commit -Fm keeps its cluster tail as the -F value and its positional asks (the cluster doctrine)",
+		(await bashGate({ input: { command: `git commit -Fm ${outsideDir}/fence.md` } })).action,
+		"ask",
+	);
+	check(
+		"git commit with an unlisted cluster letter asks (the cluster collapses to unmodeled extraction)",
+		(await bashGate({ input: { command: `git commit -Zm '${ext60Message}'` } })).action,
+		"ask",
+	);
+	check(
+		"git commit -um keeps its positional a gated pathspec (an optional-value letter binds its glued tail, so the cluster collapses)",
+		(await bashGate({ input: { command: `git commit -um ${outsideDir}/fence.md` } })).action,
+		"ask",
+	);
+	check(
+		"git tag -nm keeps its positional a gated pathspec (the same optional-value glued binding)",
+		(await bashGate({ input: { command: `git tag -nm ${outsideDir}/fence.md` } })).action,
+		"ask",
+	);
+	// EXT-60 fix-round pins: a value-taking letter's glued cluster tail is
+	// the flag's value in git, so the tail extracts as a git flag value
+	// and gates like the spaced spelling; the equals-split flip (git
+	// reads the whole tail as one filename) and the non-file value-letter
+	// over-ask (-C is a commit-ish) are pinned in their flipped
+	// directions. Red-first observed at the pre-fix state: the
+	// out-of-scope tails and the -C over-ask passed, the equals-tail
+	// shape asked.
+	check(
+		"git commit -F with a glued out-of-scope tail asks (the tail is the flag's value)",
+		(await bashGate({ input: { command: "git commit -F../outside/msg.txt" } })).action,
+		"ask",
+	);
+	check(
+		"git tag -F with a glued out-of-scope tail asks",
+		(await bashGate({ input: { command: "git tag -F../outside/notes" } })).action,
+		"ask",
+	);
+	check(
+		"git commit -t with a glued out-of-scope template asks",
+		(await bashGate({ input: { command: "git commit -t../outside/tpl" } })).action,
+		"ask",
+	);
+	check(
+		"git commit -aF with a glued out-of-scope tail behind a valueless letter asks",
+		(await bashGate({ input: { command: "git commit -aF../outside/msg.txt" } })).action,
+		"ask",
+	);
+	check(
+		"git commit -F with a glued in-scope tail passes",
+		(await bashGate({ input: { command: "git commit -Finside/msg.txt" } })).action,
+		"pass",
+	);
+	check(
+		"git commit -Ffoo=.. passes (git reads the glued tail as the single filename, no equals-split)",
+		(await bashGate({ input: { command: "git commit -Ffoo=../outside/x msg" } })).action,
+		"pass",
+	);
+	check(
+		"git commit -C with a glued outside tail asks (the non-file value-letter over-ask, accepted direction)",
+		(await bashGate({ input: { command: "git commit -C../outside/x -m msg" } })).action,
+		"ask",
+	);
+	check(
+		"a GIT_DIR= assignment prefix outside the scope asks",
+		(await bashGate({ input: { command: `GIT_DIR=${outsideDir}/.git git status` } })).action,
+		"ask",
+	);
+	// EXT-60 magic-pathspec pins: a colon-leading git argument can spell
+	// the repository root, which the scan cannot resolve, so it asks
+	// (the ls-files bounded rule generalized family-wide); red at base,
+	// where both shapes passed silently.
+	check("git add :/ asks (a colon-leading magic pathspec can spell the repository root)", (await bashGate({ input: { command: "git add :/" } })).action, "ask");
+	check("git add ':(top)' asks (the quoted magic spelling rides the same floor)", (await bashGate({ input: { command: "git add ':(top)'" } })).action, "ask");
+	// EXT-60 fix-round pins: the magic-pathspec ask rides the word streams
+	// the scan sees behind an interposer wrapper and inside an executor
+	// payload, not only the top-level git identity. Red-first observed at
+	// 6c6636f: every ask pin below passed and every control held.
+	check("command git add :/ asks (the interposer-stripped stream keeps the colon floor)", (await bashGate({ input: { command: "command git add :/" } })).action, "ask");
+	check("env git add :/ asks", (await bashGate({ input: { command: "env git add :/" } })).action, "ask");
+	check("nohup git add :/ asks", (await bashGate({ input: { command: "nohup git add :/" } })).action, "ask");
+	check("nice git add :/ asks", (await bashGate({ input: { command: "nice git add :/" } })).action, "ask");
+	check("timeout 5 git add :/ asks (the duration strips with the wrapper)", (await bashGate({ input: { command: "timeout 5 git add :/" } })).action, "ask");
+	check("exec git add :/ asks", (await bashGate({ input: { command: "exec git add :/" } })).action, "ask");
+	check("bash -c with a git payload carrying :/ asks (the executor-payload stream keeps the colon floor)", (await bashGate({ input: { command: "bash -c \"git add :/\"" } })).action, "ask");
+	check("command git status passes (the stripped walk leaves ordinary git traffic alone)", (await bashGate({ input: { command: "command git status" } })).action, "pass");
+	check("command git add with an in-scope pathspec passes", (await bashGate({ input: { command: "command git add inside/file.txt" } })).action, "pass");
+	check("echo carrying :/ text passes (the echo data posture is untouched)", (await bashGate({ input: { command: "echo \"git add :/\"" } })).action, "pass");
 	// DC-1: process-internal and data-null devices exempt from bash
 	// operand verdicts only; the path tools still resolve them
 	check(
@@ -1755,6 +1948,8 @@ try {
 	check("other git subcommands ask", (await bashGate({ input: { command: "echo $(git status --short)" } })).action, "ask");
 	check("git magic pathspecs ask (they can spell outside the cwd)", (await bashGate({ input: { command: "echo $(git ls-files :/)" } })).action, "ask");
 	check("git pathspecs outside ask through operand gating", (await bashGate({ input: { command: "echo $(git ls-files ../outside)" } })).action, "ask");
+	check("echo $(git status) asks (the substitution bias is unchanged for git)", (await bashGate({ input: { command: "echo $(git status)" } })).action, "ask");
+	check("echo $(git commit -m msg) asks (a modeled message verb inside a substitution still asks)", (await bashGate({ input: { command: `echo $(git commit -m '${ext60Message}')` } })).action, "ask");
 	check("basename substitutes", (await bashGate({ input: { command: "echo $(basename inside/file.txt)" } })).action, "pass");
 	check("dirname substitutes", (await bashGate({ input: { command: "echo $(dirname inside/file.txt)" } })).action, "pass");
 	check("printf substitutes with literal in-scope arguments", (await bashGate({ input: { command: "echo $(printf '%s\\n' inside/file.txt)" } })).action, "pass");
@@ -2107,6 +2302,11 @@ try {
 		"ask",
 	);
 	check(
+		"command git commit with an out-of-scope-citing message asks (the git carve-out is not a look-through license)",
+		(await bashGate({ input: { command: `command git commit -m '${ext60Message}'` } })).action,
+		"ask",
+	);
+	check(
 		"env-prefixed executor with a redirect payload asks",
 		(await bashGate({ input: { command: "env bash -c 'x > $Y'" } })).action,
 		"ask",
@@ -2281,6 +2481,32 @@ try {
 	);
 	checkContains("scan cd - ask names OLDPWD", (await scan("cd -")).cdAsk ?? "", "OLDPWD");
 	check("scan cd with an extractable target raises no ask", (await scan("cd inside")).cdAsk, null);
+	// EXT-60 scan-level pins: the message carve-out keeps message text
+	// out of the operand list while boundary operands still extract, and
+	// the magic-pathspec field names the colon token. Red-first battery
+	// observed at base c2f9ecc: the carve-out and field pins failed at
+	// base, the boundary and pure-ambient pins passed.
+	check(
+		"scan records no operand from a carved commit message",
+		JSON.stringify((await scan(`git commit -m 'x ${outsideDir}/fence.md'`)).operands),
+		JSON.stringify([]),
+	);
+	check(
+		"scan keeps a git -C value as an operand",
+		JSON.stringify((await scan(`git -C ${outsideDir} status`)).operands),
+		JSON.stringify([`${outsideDir}`]),
+	);
+	checkContains(
+		"scan sets the magic-pathspec ask naming the colon token",
+		(await scan("git add :/")).gitMagicPathspecAsk ?? "",
+		":/",
+	);
+	const ext60PureScan = await scan("git status --short");
+	check(
+		"scan records no operands and no magic ask on the pure ambient shape",
+		JSON.stringify([ext60PureScan.operands, ext60PureScan.gitMagicPathspecAsk ?? null]),
+		JSON.stringify([[], null]),
+	);
 	check(
 		"scan removes a glued continuation",
 		JSON.stringify((await scan("cat \\\n/etc/passwd")).operands),
@@ -3025,10 +3251,12 @@ try {
 		"pass",
 	);
 
-	// the unmodeled fallback: printf, awk, and git stay unmodeled with
-	// the recorded reasons (format synthesis escapes, interpreter code,
-	// subcommand-dependent roles), so their path-like arguments keep the
-	// current extraction, pinned per command
+	// the unmodeled fallback: printf and awk stay unmodeled with the
+	// recorded reasons (format synthesis escapes, interpreter code), and
+	// git keeps the unmodeled extraction posture for its pathspec
+	// operands (EXT-60 modeled only its message-verb values, pinned
+	// beside the pass class), so path-like arguments keep the current
+	// extraction, pinned per command
 	check(
 		"printf stays unmodeled (its arguments keep extracting)",
 		JSON.stringify((await scan(`printf '%s\\n' ${outsideDir}/fence.md`)).operands),
@@ -3040,7 +3268,7 @@ try {
 		JSON.stringify([`${outsideDir}/fence.md`]),
 	);
 	check(
-		"git stays unmodeled (its arguments keep extracting)",
+		"git keeps its unmodeled operand extraction (its pathspec arguments keep extracting)",
 		(await bashGate({ input: { command: `git log ${outsideDir}/fence.md` } })).action,
 		"ask",
 	);

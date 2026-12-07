@@ -1822,8 +1822,24 @@ function bashDangerClassSuffix(scan: BashScanResult): string {
  * load failure, a digest mismatch, or an expired init budget) asks
  * through the boundary below, never a silent allow; a cd/pushd naming
  * no lexically resolvable target asks (home, OLDPWD, and the directory
- * stack are shell state); an assignment or env spelling carrying a
- * hijackable execution vector (the pinned floor: PROMPT_COMMAND,
+ * stack are shell state); a git argument spelling a colon-leading magic
+ * pathspec outside a modeled data role asks (at a top-level git
+ * command, on interposer-stripped streams whose stripped spelling
+ * reaches git, and on executor-payload piece streams reaching git;
+ * the strip consumes only command/env/nohup/nice/timeout/exec words
+ * plus the duration token a timeout identity positions and stops at
+ * any other word, assignments and flags included, so the uncovered
+ * residual is an early stop even when execution would reach git: env
+ * assignment words before git, env FOO=bar git add :/ passes while
+ * the shell-assignment form FOO=bar git add :/ asks; flag-carrying
+ * interposer spellings, timeout -k 5 and nice -n 5; composite
+ * durations, timeout 1h30m; cross-token executor payloads, eval git
+ * add :/ passes while the quoted single-token form asks; wrappers
+ * outside the vocabulary, watch git add :/ passes while sudo is
+ * caught by the superuser danger floor instead; the spelling can
+ * name the repository root, which the scan cannot resolve, EXT-60);
+ * an assignment or env spelling carrying
+ * a hijackable execution vector (the pinned floor: PROMPT_COMMAND,
  * BASH_ENV, ZDOTDIR, ENV, LD_PRELOAD, LD_AUDIT, LD_LIBRARY_PATH, PS4,
  * PATH, CDPATH, FPATH, HISTFILE, plus every LD_ name outside the inert
  * allowlist) asks regardless of the value's shape (the shell or its
@@ -1898,6 +1914,9 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 	}
 	if (scan.cdAsk) {
 		return askBash(scan.cdAsk);
+	}
+	if (scan.gitMagicPathspecAsk) {
+		return askBash(scan.gitMagicPathspecAsk);
 	}
 	// The danger branch (EXT-52-2, the consolidation): one composed ask
 	// per call carrying the danger class and the scope evidence together,
