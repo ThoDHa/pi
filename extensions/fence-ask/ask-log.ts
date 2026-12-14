@@ -36,7 +36,12 @@
  *   known secrets (the parent side's child token or served root
  *   riding in ask text) through the redact option, swept in both raw
  *   and JSON-escaped spelling, and no environment variable value is
- *   ever read into an entry.
+ *   ever read into an entry. Residual, stated not claimed away: a
+ *   free-text field capped at its bound can cut inside a secret and
+ *   leave the secret's prefix in the line, which the exact-match
+ *   sweep cannot match; a prefix of a uuid token or tmpdir root
+ *   carries nothing exploitable, and the 0600 user-private file
+ *   bounds the exposure.
  * - Append: one fs.appendFileSync per entry, newline-terminated,
  *   mode 0600 at creation. appendFileSync opens, writes, and closes
  *   per entry and never holds a descriptor across entries; a held
@@ -219,7 +224,14 @@ export interface AskLogOptions {
 	maxBytes?: number;
 	/** The rotated siblings kept; defaults to LOG_ROTATION_KEEP. */
 	keep?: number;
-	/** Caller-known secrets swept from the line beside the provisioning-derived ones; the parent side passes the child token and served root it knows. */
+	/**
+	 * Caller-known secrets swept from the line beside the
+	 * provisioning-derived ones; the parent side passes the child
+	 * token and the served root it knows. Opaque secret values only,
+	 * tokens and paths: the sweep rewrites every occurrence in the
+	 * serialized line, so a JSON structural fragment or a short
+	 * common substring would corrupt the line's own structure.
+	 */
 	redact?: string[];
 }
 
@@ -232,12 +244,14 @@ function capText(value: unknown, bound: number): string | undefined {
 }
 
 /**
- * The JSON-escaped spelling of a never-logged value, so a redaction
- * also matches the value inside a serialized string where backslash
- * and quote escaping would hide the raw form.
+ * The JSON-escaped spelling of a never-logged value: exactly the form
+ * the serialized line carries inside a string, derived from
+ * JSON.stringify itself so the full escape grammar (backslash, quote,
+ * and every control character) is covered, not a hand-rolled subset
+ * a control-character secret could slip past.
  */
 function jsonEscaped(value: string): string {
-	return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+	return JSON.stringify(value).slice(1, -1);
 }
 
 /**
