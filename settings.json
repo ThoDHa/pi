@@ -1,7 +1,9 @@
 {
   "$schema": "https://pi.dev/schemas/settings.schema.json",
-  "lastChangelogVersion": "1.4.0",
-  "packages": [],
+  "lastChangelogVersion": "1.10.0",
+  "packages": [
+    "npm:pi-opencode-free"
+  ],
   "theme": "rose-pine",
   "modelThinkingLevels": {
     "zai/glm-5.3": "high",
@@ -13,5 +15,6 @@
     "zai/glm-5.3-flash"
   ],
   "tuiMode": "fullscreen",
-  "enableInstallTelemetry": false
+  "enableInstallTelemetry": false,
+  "deviceId": "8a088170-b0cd-47fc-9ace-55f54149e05b"
 }
