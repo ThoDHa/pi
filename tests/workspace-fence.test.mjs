@@ -171,9 +171,9 @@ import cwdScopeGate, {
 	sessionSealState,
 } from "../extensions/workspace-fence.ts";
 import { appliedSelfGrants, inheritedExtraRootsEnvValue, parentGrantedDirectories, registerLiveChild, resetFenceAskState } from "../extensions/fence-ask/grant-ledger.ts";
-import { ASK_WAIT_ENV, CHILD_ASK_ROOT_ENV, CHILD_ASK_TOKEN_ENV, MAX_PATH_LENGTH } from "../extensions/fence-ask/ask-wire.ts";
+import { ASK_WAIT_ENV, CHILD_ASK_ROOT_ENV, CHILD_ASK_TOKEN_ENV, MAX_PATH_LENGTH, MAX_REASON_LENGTH } from "../extensions/fence-ask/ask-wire.ts";
 import { FENCE_ASK_LOG_ENV, pinAskLogPath, resetAskLogPath } from "../extensions/fence-ask/ask-log.ts";
-import { createForwardingRootDirs, deleteAskFile, requestIdsIn, serveForwardingRootTick } from "../extensions/fence-ask/ask-channel.ts";
+import { ASK_REASON_COMMAND_LABEL, composeForwardedAskReason, createForwardingRootDirs, deleteAskFile, requestIdsIn, serveForwardingRootTick } from "../extensions/fence-ask/ask-channel.ts";
 import {
 	BASH_PARSER_INIT_TIMEOUT_MS,
 	loadBashParser,
@@ -3902,6 +3902,20 @@ try {
 		(await scan(`rm -rf /tm'p/x'y`)).dangerExempt,
 		false,
 	);
+	// The confined-second-alternative brace split (the EXT-69-1 fix
+	// review deposit 06 Finding 1's probed shape, dangerExempt false on
+	// the manager's probe recorded in the disposition entry, the
+	// regression pin deferred here per the recorded sequencing): every
+	// naive comma-split piece confines lexically, and the shape refuses
+	// only because the grammar splits a brace-bearing operand at the
+	// brace, the pre-brace text and the brace content landing as
+	// separately confinement-checked pieces, the content piece failing
+	// the dotdot check after escape processing.
+	check(
+		"scan refuses the confined-second-alternative brace split (the grammar's brace split, not piece confinement, refuses it)",
+		(await scan(`rm -rf /tmp/x/{\\/\\.\\.\\/\\.\\.\\/etc,\\/tmp\\/z}`)).dangerExempt,
+		false,
+	);
 
 	// red-first danger matrix over the AST (real-scope roots: confined
 	// operands resolve inside the real tmpdir the exemption names)
@@ -4181,6 +4195,28 @@ try {
 		checkContains("the quoted-operand ask evidence names the escaping candidate", quotedHeadless.askEvidence ?? "", "/etc/ext69-q/probe");
 	}
 
+	// EXT-69-2: the decider-level evidence pin (deferred here per the
+	// recorded sequencing, after EXT-69-1's corpus edits). The real
+	// gate's forwardable block carries the gated command's text beside
+	// the class-and-scope evidence and the escaping candidate, and
+	// composing the block's own fields through the pinned grammar's
+	// single composition point yields the command text as the labeled
+	// final field, asserted by presence.
+	{
+		const forwardable = await realBashGate({ input: { command: `rm -rf "/etc/ext69-q/probe"` }, hasUI: false });
+		check("the forwardable quoted-operand block carries the command text", forwardable.commandText, `rm -rf "/etc/ext69-q/probe"`);
+		check("the forwardable block carries the escaping candidate", forwardable.grantCandidate, "/etc/ext69-q/probe");
+		const composedEvidence = composeForwardedAskReason(forwardable.grantCandidate, forwardable.askEvidence, forwardable.commandText);
+		checkContains("the composed evidence keeps the grammar's evidence-first order", composedEvidence, "a recursive remove");
+		const commandLabelAt = composedEvidence.indexOf(ASK_REASON_COMMAND_LABEL);
+		check(
+			"the composed evidence carries the labeled command text as the final field",
+			commandLabelAt > 0 && composedEvidence.includes(`rm -rf "/etc/ext69-q/probe"`, commandLabelAt),
+			true,
+		);
+		check("the composed evidence stays within the reason bound", composedEvidence.length <= MAX_REASON_LENGTH, true);
+	}
+
 	// headless class split: the recursive-remove class with a candidate
 	// forwards (the decision carries candidate plus evidence so the
 	// factory branch reaches the channel and applies on approval); the
@@ -4365,6 +4401,13 @@ try {
 		// refuses the token structurally and the gate asks; the operand
 		// evidence names the argv bash hands rm (777/tmp/x, relative).
 		["number-glued quoted operand", 'rm -rf 777"/tmp/x"', "ask"],
+		// The confined-second-alternative brace split (the EXT-69-1 fix
+		// review's probed shape, the manager's probe, the regression pin
+		// deferred here per the recorded sequencing): the grammar splits
+		// the operand at the brace and the brace content piece fails the
+		// confinement rule's dotdot check, so the gate asks however
+		// confined the naive comma-split pieces read.
+		["escape-bearing brace split, confined second alternative", `rm -rf /tmp/x/{\\/\\.\\.\\/\\.\\.\\/etc,\\/tmp\\/z}`, "ask"],
 		["redirect", "rm -rf /tmp/a > /etc/passwd", "ask"],
 		["stderr redirect", "rm -rf /tmp/a 2>&1", "ask"],
 		// FLIP (the subshell leniency, the one new exemption grant): the
@@ -4387,7 +4430,7 @@ try {
 		["ls is not gated", "ls /tmp", "pass"],
 		["cat is not gated", "cat /tmp/pg-rem/file", "pass"],
 	];
-	check("the ported corpus accounts for all 89 cases plus the EXT-69-1 pins", dangerCases.length, 101);
+	check("the ported corpus accounts for all 89 cases plus the EXT-69-1 pins", dangerCases.length, 102);
 	for (const [label, command, expected] of dangerCases) {
 		check(`corpus: ${label}`, (await realBashGate({ input: { command } })).action, expected);
 	}

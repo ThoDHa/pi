@@ -80,13 +80,15 @@ The exit-status capture idiom passes: `$?` and the other integer-valued special 
 
 The flagged-grep idiom passes: a grep or rg pattern positional extracts as matched text the tool never opens, and the benign valueless flag surface (short clusters over the GNU grep valueless letters like `-n`, `-in`, `-rn`, and the exact long spellings like `--line-number`) keeps that pattern-first accounting instead of collapsing it, so `grep -n '/^cmd_set\\(\\)/' inside/file.txt` runs unprompted. Value-carrying and unlisted spellings (`-m 3`, `--exclude-from`, `--color=auto`, rg-only flags) still collapse to the default extraction and ask, and awk stays unmodeled on purpose: an awk script is interpreter code whose action blocks can open files and execute, so its script positional keeps asking.
 
+Scratch cleanup rides the confined-rm exemption, so the mandated end-of-task /tmp cleanup needs no ask when it keeps the lone-rm shape (the MGR-11 lone-rm ruling is the aligned fleet doctrine): one `rm -rf` command, no companion command, no redirect, no comment, and every operand a single token naming an absolute path confined under /tmp, unquoted, fully quoted, or escape-processed (`rm -rf /tmp/llm/scratch`, `rm -rf "/tmp/llm/scratch"`, and `rm -rf /tmp/llm/my\ dir` all run unprompted). The contract's refusals are the doctrine: no trailing slash (rm dereferences a symlink operand), no expansion (any dollar or backtick anywhere refuses), the name and flags plain-only (a quoted `-rf` lands in the operand bucket and refuses), the first component after tmp not glob-leading (later components may glob), and no operand resolving outside /tmp. Drift asks: the cd-then-relative cleanup (`cd /tmp/llm && rm -rf scratch`), an `echo done` companion, a `$VAR` operand, and a brace-split operand (`/tmp/{a,b}`) all fall outside the exemption and surface the composed ask, which now carries the command text (the forwarded-ask channel below).
+
 The data typing carries a consumer bound: argument bytes piped into a stage that reads stdin as script or as the command line it executes (a shell, an interpreter, su, ssh, eval, or an argv builder: xargs, parallel, or xe) gate as words from that stream on both policies, so `echo /etc/passwd | xargs ls` asks even though the echo argument alone passes, a danger shape piped toward such a consumer asks (`echo 'sudo id' | bash`), and a heredoc body forwarded through a compound stage into a downstream consumer gates too. The raw-dollar backstop covers the heredoc-body and here-string postures only: the pipe-fed posture has none, so a dollar-bearing word rides the data exemption toward the consumer unless its literal form is path-like (`echo 'touch $F' | bash` passes; the spelling is pinned). The consumer set stays a modeled-shape list: an unknown identity outside it that executes stdin stays ungated, the accepted fail-closed corner, and no closure beyond the modeled set is claimed.
 
 ## The consolidated bash danger pass
 
 The EXT-52 consolidation retired the second bash gate (the permission-gate extension and its lexical walker) and moved the danger patterns onto the same tree-sitter walk the scope pass reads, so one parse feeds both policies and one composed ask answers every bash call. The trigger classes: a recursive rm under any flag order or cluster (`rm -fr`, `rm -f -r`, and `rm --force -r` ask where the retired regex was order-blind), a sudo command identity (directory prefixes stripped; wrapper spellings keep asking through a one-level look-through: the env, time, xargs, command, nohup, nice, timeout, and exec re-executors, the argv-executing diagnostics and session wrappers strace, ltrace, watch, setsid, stdbuf, script, perf, valgrind, gdb, and chroot, and the parallel and xe argv builders, so a danger identity riding a wrapped argv asks where the retired gate raw text asked), and a chmod or chown whose mode or owner positional carries 777 (a filename carrying 777 no longer trips). Path references in data arguments stay exempt per the 2026-11-29 23:50 directive: an unquoted or quoted danger shape at an echo or tasks data position passes, because the stream seam re-gates the bytes whenever a consumer can receive them.
 
-Nested danger re-parses recursively under a bounded depth (asking past the bound): an executor payload (`bash -c 'rm -rf /etc'`), a seam-active heredoc or here-string body, or a piped consumer stream gates, and a quoted danger word inside an executor payload still asks (the ported recall). The confined-rm exemption ports with its doctrine: only fully parsed shapes earn leniency, so every redirect form (file redirects, heredocs, and here-strings included), comment, loop, substitution, executor, and interposition refuses, every command node must be a plain recursive rm with absolute, unquoted, /tmp-confined operands, and one new leniency is pinned: a subshell-wrapped confined rm earns the exemption the lexical bail refused.
+Nested danger re-parses recursively under a bounded depth (asking past the bound): an executor payload (`bash -c 'rm -rf /etc'`), a seam-active heredoc or here-string body, or a piped consumer stream gates, and a quoted danger word inside an executor payload still asks (the ported recall). The confined-rm exemption ports with its doctrine: only fully parsed shapes earn leniency, so every redirect form (file redirects, heredocs, and here-strings included), comment, loop, substitution, executor, and interposition refuses, and one new leniency is pinned: a subshell-wrapped confined rm earns the exemption the lexical bail refused. Every command node must be a plain recursive rm (the name and the flags plain-only; a quoted `-rf` lands in the operand bucket, where its text fails the confinement rule) whose operands are single tokens, unquoted, fully quoted, or escape-processed (a double-quoted, single-quoted, or escaped word, or a concatenation of such pieces), each passing the argv-fidelity gate: the token's processed text, the quote-stripped escape-processed text bash hands rm (the same read the danger pass trusts for its triggers), must satisfy the verbatim operand rule unchanged (absolute, no trailing slash, /tmp-rooted, the component after tmp not glob-leading, dotdot components resolving inside). The guards above the rule are unchanged (any raw dollar or backtick anywhere refuses, so a quoted operand cannot smuggle an expansion), and the boundary's discovered corners refuse as landed: a concatenation carrying a child outside the argument shapes (the grammar's number node, as in `777"/tmp/x"`: bytes the processed-text join drops) refuses structurally while the operand evidence stays argv-faithful (the evidence names `777/tmp/x`, the relative path bash would remove); a brace-bearing operand refuses because the grammar splits it at the brace (the pre-brace text and the brace content land as separately confinement-checked pieces, the content piece failing the dotdot or relative checks), while the faithful escaped-literal spelling (`rm -rf /tmp/\{a,b\}`) passes because bash does not expand escaped braces; the glued flag-plus-quote form (`rm -rf"/tmp/x"`) refuses through the operand rule (its joined token is the one argv bash runs, and it is not absolute); and the faithful string-first glued shapes (`rm -rf "/tmp/x"z`) refuse with the plain-piece discriminator, a recorded fail-closed residual (the CR-between-pieces precedent).
 
 The composed ask carries the danger class and the scope evidence together with the escaping candidate preserved for the grant ledger, and a danger word behind the substitution, bail, or envVector floor names its class in that floor's reason. Headless, the capability-class split governs: the recursive-remove class with a scope candidate forwards through the fence-ask channel and applies on approval (same-user write power is already destruction-equivalent over user-writable files, so the channel adds no capability class beyond what the same-user residual concedes), while the superuser and mode-777 classes block headless even with a candidate present, and an in-scope danger ask blocks fail-closed with the interactive remedy.
 
@@ -121,6 +123,28 @@ forwarded ask under the forwarding root and polls for a decision:
   resolves without a new prompt; a cap denial judges the child's ask
   cadence, not the directory, and records nothing, so the directory
   stays askable once the cap clears.
+- Command text: a forwarded danger ask's reason body follows a pinned
+  grammar (the shared contract EXT-64 and EXT-70 compose against): the
+  escaping candidate first, then the danger classes and scope detail,
+  then the gated command's text on a labeled `Command:` line as the
+  final field. The command text's C0 control bytes and ESC render as
+  visible caret notation (`^M`, `^[`) at the single composition point,
+  so terminal line-rewrite bytes cannot spoof the evidence the user
+  rules on; an over-bound command text is middle-elided with an
+  explicit `[command text elided]` marker (the command name and flags
+  lead the head, trailing operands keep the tail, the marker labels
+  the evidence partial), and the composed body stays within the
+  4096-character reason bound whenever the head leaves room for the
+  label (a head that alone meets the bound, or leaves no room for the
+  marker, returns the evidence head unmodified, where the downstream
+  bound slices govern as before). Residuals stated: the nested-proxy
+  compose prepends the middle's own head and tail-slices at the same
+  bound with no marker, so a near-bound nested ask can lose its
+  command-text tail unmarked (the deeper fix belongs to the EXT-64
+  composition work); the escape set is exactly C0 plus ESC, so
+  Unicode bidi control characters pass verbatim (the TUI's actual
+  bidi rendering is unverified, the gating fact for any future
+  extension of the set).
 - Nested dispatch: a child that dispatches its own children mints and
   serves its own root and proxies unresolved grandchild asks up through
   its own token; the grandchild's identity rides the reason field as
@@ -132,6 +156,12 @@ forwarded ask under the forwarding root and polls for a decision:
   provenance crosses the hop with it: a top user refusal records the
   middle's deny memory, a top cap denial forwards as the block reason
   without writing memory, and every non-grant still blocks fail-closed.
+  The ask log's one-entry-per-resolution counts resolutions per
+  serving hop: a proxied ask's single user ruling lands one
+  `ask-ruled` entry at the top's serving sweep (provenance from the
+  middle's registry identity) and one at the middle's sweep for the
+  grandchild's ask (provenance from the middle's own ledger), so one
+  logical ask resolves into one entry per hop, not one entry total.
 - Lifecycle: the forwarding root is removed when the owning process's
   session shuts down normally. A process killed without its shutdown
   path (SIGKILL, hard kill) leaks a bounded, authority-free tree: the
