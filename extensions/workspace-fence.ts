@@ -401,6 +401,18 @@
  * an accident guard, not integrity; no integrity wall is claimed at
  * this boundary (the same-user wall is stated in the fence-ask module
  * headers and docs/workspace-fence.md).
+ *
+ * Ask log (EXT-70, hook A): when the FENCE_ASK_LOG gate is on (the
+ * fence-ask/ask-log.ts module owns the gate, the path, the append,
+ * and the bounds), every answered parent-own ask lands one ask-ruled
+ * JSONL entry beside the overlay: the tool, the candidate's
+ * classified grant directory, the asking session's cwd, the dialog
+ * title as the evidence, the ruling (grant or deny via the user's
+ * answer, the raw choice, a deny with its denyReason), and the
+ * effects (the recorded session grant, null when the candidate was
+ * unusable; on a "Yes, always", whether the overlay persisted or
+ * warned). Gate off means zero I/O and no entry; a log failure warns
+ * and never changes the handler's pass or block outcome.
  */
 
 import * as fs from "node:fs";
@@ -411,6 +423,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	ASK_WAIT_ENV,
+	MAX_PATH_LENGTH,
 	MAX_REASON_LENGTH,
 	grantScopeDirectory,
 	resolveAskWaitMs,
@@ -421,6 +434,7 @@ import { runBashScan, DANGER_CLASS_RECURSIVE_REMOVE } from "./fence-ast/bash-sca
 import type { BashScanResult } from "./fence-ast/bash-scan.ts";
 import { GRAMMAR_ARTIFACT_FILES, GRAMMAR_DIGEST_PINS } from "./fence-ast/grammar-pins.ts";
 import { childProvisioningFromEnv, forwardOutOfScopeAsk } from "./fence-ask/ask-channel.ts";
+import { askLogGateEnabled, logAskEvent } from "./fence-ask/ask-log.ts";
 
 /**
  * Environment variable carrying extra allowed roots, colon-separated
@@ -1997,6 +2011,18 @@ function classifyGrantCandidate(candidate: string): { form: AskCandidateForm; re
 }
 
 /**
+ * The grant-scope directory one escaping candidate classifies to (the
+ * classification plus grant-key derivation every grant and forward
+ * consumer shares). Throws when the candidate is not an absolute
+ * bounded path, per grantScopeDirectory; every caller gates on
+ * usability first, so the throw never fires in practice.
+ */
+function classifyCandidateGrantDirectory(candidate: string): string {
+	const classified = classifyGrantCandidate(candidate);
+	return grantScopeDirectory(candidate, classified.form, classified.resolvedRealpath);
+}
+
+/**
  * Record one parent-own grant from an approved ask's escaping
  * candidate (unit 1-2, property 1's producer): classify the candidate
  * against the real filesystem, derive the grant-scope directory per
@@ -2012,9 +2038,100 @@ function classifyGrantCandidate(candidate: string): { form: AskCandidateForm; re
  */
 export function recordParentOwnGrant(candidate: unknown, now: number = Date.now()): string | null {
 	if (typeof candidate !== "string" || candidate.length === 0 || !path.isAbsolute(candidate)) return null;
-	const classified = classifyGrantCandidate(candidate);
-	const directory = grantScopeDirectory(candidate, classified.form, classified.resolvedRealpath);
-	return recordParentGrant(directory, now).directory;
+	return recordParentGrant(classifyCandidateGrantDirectory(candidate), now).directory;
+}
+
+/**
+ * The grant-scope directory a candidate classifies to, for a log
+ * entry only: read-only against the real filesystem and recorded
+ * nowhere (the deny ruling never ran a grant to take its directory
+ * from). Returns undefined for unusable candidates, matching the
+ * effects a deny never produced; the MAX_PATH_LENGTH bound is
+ * mirrored here so an over-length candidate yields undefined instead
+ * of the derivation's TypeError, keeping the refusal's entry landing
+ * with the directory honestly absent.
+ */
+function classifyCandidateDirectoryForLog(candidate: unknown): string | undefined {
+	if (
+		typeof candidate !== "string" ||
+		candidate.length === 0 ||
+		!path.isAbsolute(candidate) ||
+		candidate.length > MAX_PATH_LENGTH
+	)
+		return undefined;
+	return classifyCandidateGrantDirectory(candidate);
+}
+
+/** One parent-own ask ruling as the handler hands it to the ask log. */
+interface ParentOwnAskLogRuling {
+	/** The gated tool the ask came from. */
+	toolName: string;
+	/** The dialog title, the evidence the user saw. */
+	title: string;
+	/** The verdict's escaping candidate; absent on degraded-seal and unusable-input asks. */
+	candidate: unknown;
+	/** The asking session's cwd. */
+	cwd: string;
+	/** The raw dialog answer. */
+	choice: unknown;
+	/** Grant or deny. */
+	decision: "grant" | "deny";
+	/** The refusal reason, deny rulings only. */
+	reason?: string;
+	/** The recorded session grant, grant rulings only: the directory, or null when the candidate was unusable. */
+	sessionGrant?: string | null;
+	/** Whether the overlay persistence ran, always answers only. */
+	overlayPersisted?: boolean;
+	/** The persistence failure message, failed always answers only. */
+	overlayWarning?: string;
+}
+
+/**
+ * Log one parent-own ask's ruling (hook A of the ask log): one
+ * ask-ruled JSONL entry per answered dialog, carrying the tool, the
+ * candidate's classified grant directory, the asking session's cwd,
+ * the dialog title as the evidence, the ruling (grant or deny via
+ * the user's answer, the raw choice, a deny with its reason), and
+ * the effects (the recorded session grant, null when the candidate
+ * was unusable; on an always answer, whether the overlay persisted
+ * or warned). The grant path takes its directory from the recorded
+ * grant; a deny classifies the candidate read-only, recording
+ * nothing. The gate is the first statement: off means zero I/O and
+ * no entry. Fail-safe: an entry-build failure warns and never
+ * changes the handler's pass or block outcome (logAskEvent holds the
+ * same posture over the append itself); the log surface (gate, path,
+ * append, bounds) lives in fence-ask/ask-log.ts.
+ */
+function logParentOwnAskRuling(ruling: ParentOwnAskLogRuling): void {
+	if (!askLogGateEnabled()) return;
+	try {
+		logAskEvent({
+			surface: "parent-own",
+			kind: "ask-ruled",
+			tool: ruling.toolName,
+			directory: ruling.sessionGrant ?? classifyCandidateDirectoryForLog(ruling.candidate),
+			cwd: ruling.cwd,
+			evidence: ruling.title,
+			ruling: {
+				decision: ruling.decision,
+				via: "user",
+				reason: ruling.reason,
+				choice: typeof ruling.choice === "string" ? ruling.choice : undefined,
+			},
+			effects:
+				ruling.decision === "grant"
+					? {
+							sessionGrant: ruling.sessionGrant ?? null,
+							overlayPersisted: ruling.overlayPersisted,
+							overlayWarning: ruling.overlayWarning,
+						}
+					: null,
+		});
+	} catch (error) {
+		console.warn(
+			`fence ask log: the parent-own ask entry could not be built (${error instanceof Error ? error.message : String(error)}); the ask's outcome is unchanged`,
+		);
+	}
 }
 
 function realpathOrNull(candidate: string): string | null {
@@ -2062,8 +2179,7 @@ export type HeadlessForwardDecision = { action: "pass" } | { action: "block"; re
  * build (childScopedAllowedRoots), never another process's scope.
  */
 export async function forwardHeadlessAsk(call: HeadlessForwardCall): Promise<HeadlessForwardDecision> {
-	const classified = classifyGrantCandidate(call.candidate);
-	const directory = grantScopeDirectory(call.candidate, classified.form, classified.resolvedRealpath);
+	const directory = classifyCandidateGrantDirectory(call.candidate);
 	const waitMs = call.waitMs ?? resolveAskWaitMs(process.env[ASK_WAIT_ENV]);
 	const outcome = await forwardOutOfScopeAsk({
 		root: call.provisioning.root,
@@ -2163,19 +2279,45 @@ export default function (pi: ExtensionAPI) {
 		}
 		const choice = await ctx.ui.select(decision.title, FENCE_ASK_CHOICES);
 		if (choice !== FENCE_ASK_CHOICE_YES && choice !== FENCE_ASK_CHOICE_ALWAYS) {
+			logParentOwnAskRuling({
+				toolName: event.toolName,
+				title: decision.title,
+				candidate: decision.grantCandidate,
+				cwd: ctx.cwd,
+				choice,
+				decision: "deny",
+				reason: decision.denyReason,
+			});
 			return { block: true, reason: decision.denyReason };
 		}
 		if (decision.action === "ask") {
 			const granted = recordParentOwnGrant(decision.grantCandidate);
+			let overlayPersisted: boolean | undefined;
+			let overlayWarning: string | undefined;
 			if (choice === FENCE_ASK_CHOICE_ALWAYS && granted !== null) {
 				try {
 					mergeIntoLocalOverlay(fenceLocalOverlayPath(), [granted]);
+					overlayPersisted = true;
 				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
 					console.warn(
-						`workspace-fence: the "Yes, always" grant for ${granted} was not persisted (${error instanceof Error ? error.message : String(error)}); the grant still applies to this session only`,
+						`workspace-fence: the "Yes, always" grant for ${granted} was not persisted (${message}); the grant still applies to this session only`,
 					);
+					overlayPersisted = false;
+					overlayWarning = message;
 				}
 			}
+			logParentOwnAskRuling({
+				toolName: event.toolName,
+				title: decision.title,
+				candidate: decision.grantCandidate,
+				cwd: ctx.cwd,
+				choice,
+				decision: "grant",
+				sessionGrant: granted,
+				overlayPersisted,
+				overlayWarning,
+			});
 		}
 		return undefined;
 	});

@@ -170,7 +170,8 @@ import cwdScopeGate, {
 	sessionSealState,
 } from "../extensions/workspace-fence.ts";
 import { appliedSelfGrants, inheritedExtraRootsEnvValue, parentGrantedDirectories, registerLiveChild, resetFenceAskState } from "../extensions/fence-ask/grant-ledger.ts";
-import { ASK_WAIT_ENV, CHILD_ASK_ROOT_ENV, CHILD_ASK_TOKEN_ENV } from "../extensions/fence-ask/ask-wire.ts";
+import { ASK_WAIT_ENV, CHILD_ASK_ROOT_ENV, CHILD_ASK_TOKEN_ENV, MAX_PATH_LENGTH } from "../extensions/fence-ask/ask-wire.ts";
+import { FENCE_ASK_LOG_ENV, pinAskLogPath, resetAskLogPath } from "../extensions/fence-ask/ask-log.ts";
 import { createForwardingRootDirs, deleteAskFile, requestIdsIn, serveForwardingRootTick } from "../extensions/fence-ask/ask-channel.ts";
 import {
 	BASH_PARSER_INIT_TIMEOUT_MS,
@@ -196,6 +197,15 @@ const ambientAskRoot = process.env[CHILD_ASK_ROOT_ENV];
 const ambientAskToken = process.env[CHILD_ASK_TOKEN_ENV];
 delete process.env[CHILD_ASK_ROOT_ENV];
 delete process.env[CHILD_ASK_TOKEN_ENV];
+
+// Hermeticity over the ask-log gate: with FENCE_ASK_LOG set, every
+// handler-driven section below would append entries to the live
+// extensions/workspace-fence.asks.jsonl through the factory hook, so
+// the gate is cleared for the whole suite the same way; the ask-log
+// section sets its own gate value, and the ambient value is restored
+// at the bottom so the process env is left as found.
+const ambientAskLogGate = process.env[FENCE_ASK_LOG_ENV];
+delete process.env[FENCE_ASK_LOG_ENV];
 
 let failed = 0;
 let total = 0;
@@ -7252,6 +7262,293 @@ try {
 	resetFenceAskState();
 	fs.rmSync(persistFixtureRoot, { recursive: true, force: true });
 }
+
+// --- EXT-70-2 hook A: the parent-own ask log -------------------------
+// When the FENCE_ASK_LOG gate is on, every answered parent-own ask
+// lands one ask-ruled JSONL entry: the parent-own surface, the tool,
+// the candidate's classified grant directory, the asking session's
+// cwd, the dialog title as the evidence, the ruling (grant or deny
+// via the user's answer, the raw choice, a deny with its denyReason),
+// and the effects (the session grant, null when the candidate was
+// unusable; on a "Yes, always", whether the overlay persisted or
+// warned). The gate is the hook's first check: off means zero I/O and
+// no file. A failing log write warns and leaves the handler's pass
+// and block verdicts byte-identical to the gate-off baseline. The log
+// path is pinned to a fixture for every gated run; the live
+// extensions/workspace-fence.asks.jsonl is never touched. Ambient
+// provisioning env is re-stripped for the section so the entries
+// derive the parent role deterministically.
+
+const askLogAmbientRoot = process.env[CHILD_ASK_ROOT_ENV];
+const askLogAmbientToken = process.env[CHILD_ASK_TOKEN_ENV];
+delete process.env[CHILD_ASK_ROOT_ENV];
+delete process.env[CHILD_ASK_TOKEN_ENV];
+const askLogFixtureRoot = fs.mkdtempSync(path.join(os.tmpdir(), "fence-asklog-"));
+try {
+	const askLogPath = path.join(askLogFixtureRoot, "workspace-fence.asks.jsonl");
+	const askLogOverlayPath = path.join(askLogFixtureRoot, "workspace-fence.local.json");
+	const askLogCwd = path.join(askLogFixtureRoot, "project");
+	fs.mkdirSync(askLogCwd, { recursive: true });
+	pinFenceLocalOverlayPath(askLogOverlayPath);
+	pinAskLogPath(askLogPath);
+	const askLogRegistered = [];
+	cwdScopeGate({ on(name, cb) {
+		askLogRegistered.push(cb);
+	}, registerCommand(name, options) {} });
+	const askLogHandler = askLogRegistered[0];
+	const askLogTitles = [];
+	const askLogCtx = (choice) => ({
+		cwd: askLogCwd,
+		hasUI: true,
+		ui: {
+			select: async (title, options) => {
+				askLogTitles.push(title);
+				return choice;
+			},
+		},
+	});
+	const readAskLogEntries = () =>
+		fs
+			.readFileSync(askLogPath, "utf-8")
+			.split("\n")
+			.filter((line) => line.length > 0)
+			.map((line) => JSON.parse(line));
+
+	// gate-off baseline: the pass and block verdicts a failing log
+	// write must reproduce byte-identically, and the no-file pin
+	const baselineYes = await askLogHandler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		askLogCtx("Yes"),
+	);
+	check("gate-off baseline: the Yes verdict passes", baselineYes, undefined);
+	check("gate off creates no ask-log file", fs.existsSync(askLogPath), false);
+	const baselineNo = await askLogHandler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		askLogCtx("No"),
+	);
+	check("gate-off baseline: the No verdict blocks", baselineNo && baselineNo.block, true);
+	const baselineNoJson = JSON.stringify(baselineNo);
+	const overLengthCandidate = `/${"a".repeat(MAX_PATH_LENGTH + 1)}`;
+	const baselineOverLengthNo = await askLogHandler(
+		{ toolName: "read", input: { path: overLengthCandidate } },
+		askLogCtx("No"),
+	);
+	check(
+		"gate-off baseline: the over-length No verdict blocks",
+		baselineOverLengthNo && baselineOverLengthNo.block,
+		true,
+	);
+	const baselineOverLengthNoJson = JSON.stringify(baselineOverLengthNo);
+	check("gate off still creates no ask-log file", fs.existsSync(askLogPath), false);
+
+	process.env[FENCE_ASK_LOG_ENV] = "audit";
+
+	// plain Yes: the pass verdict plus the session-grant effect
+	resetFenceAskState();
+	const yesOutcome = await askLogHandler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		askLogCtx("Yes"),
+	);
+	check("the logged Yes still passes the call", yesOutcome, undefined);
+	const yesEntries = readAskLogEntries();
+	check("a gated Yes lands exactly one ask-log line", yesEntries.length, 1);
+	const yesEntry = yesEntries[0];
+	check("the Yes entry rides the parent-own surface", yesEntry.surface, "parent-own");
+	check("the Yes entry is ask-ruled", yesEntry.kind, "ask-ruled");
+	check("the Yes entry names the tool", yesEntry.tool, "read");
+	check("the Yes entry carries the classified grant directory", yesEntry.directory, "/etc");
+	check("the Yes entry carries the asking session's cwd", yesEntry.cwd, askLogCwd);
+	check("the Yes entry carries the dialog title as evidence", yesEntry.evidence, askLogTitles.at(-1));
+	check("the Yes entry derives the parent role", yesEntry.role, "parent");
+	check("the Yes entry stamps this process", yesEntry.pid, process.pid);
+	check(
+		"the Yes entry carries an ISO timestamp",
+		typeof yesEntry.ts === "string" && !Number.isNaN(Date.parse(yesEntry.ts)),
+		true,
+	);
+	check(
+		"the Yes entry rules grant via the user",
+		JSON.stringify(yesEntry.ruling),
+		JSON.stringify({ decision: "grant", via: "user", choice: "Yes" }),
+	);
+	check(
+		"the Yes entry carries only the session-grant effect",
+		JSON.stringify(yesEntry.effects),
+		JSON.stringify({ sessionGrant: "/etc" }),
+	);
+	check("the Yes entry carries no child provenance", yesEntry.provenance, undefined);
+
+	// "Yes, always" against a writable overlay: the persisted effect
+	resetFenceAskState();
+	fs.rmSync(askLogOverlayPath, { force: true });
+	const alwaysOutcome = await askLogHandler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		askLogCtx("Yes, always"),
+	);
+	check("the logged Yes, always still passes the call", alwaysOutcome, undefined);
+	check(
+		"the logged Yes, always still persists the overlay",
+		JSON.parse(fs.readFileSync(askLogOverlayPath, "utf-8")).extraRoots.includes("/etc"),
+		true,
+	);
+	const alwaysEntries = readAskLogEntries();
+	check("the always run lands exactly one more ask-log line", alwaysEntries.length, 2);
+	check(
+		"the always entry carries the persisted effect",
+		JSON.stringify(alwaysEntries[1].effects),
+		JSON.stringify({ sessionGrant: "/etc", overlayPersisted: true }),
+	);
+
+	// "Yes, always" against an unwritable overlay: the warned effect
+	// while the call still passes
+	const overlayBlocker = path.join(askLogFixtureRoot, "overlay-blocker");
+	fs.mkdirSync(overlayBlocker);
+	pinFenceLocalOverlayPath(overlayBlocker);
+	resetFenceAskState();
+	const warnedCalls = [];
+	const originalWarn = console.warn;
+	console.warn = (message) => warnedCalls.push(String(message));
+	let warnedOutcome;
+	try {
+		warnedOutcome = await askLogHandler(
+			{ toolName: "read", input: { path: "/etc/passwd" } },
+			askLogCtx("Yes, always"),
+		);
+	} finally {
+		console.warn = originalWarn;
+	}
+	check("the always-with-throwing-merge call still passes", warnedOutcome, undefined);
+	checkContains("the throwing merge still warns", warnedCalls.join("\n"), "not persisted");
+	const warnedEntries = readAskLogEntries();
+	check("the warned run lands exactly one more ask-log line", warnedEntries.length, 3);
+	check("the warned entry still records the session grant", warnedEntries[2].effects.sessionGrant, "/etc");
+	check("the warned entry marks the overlay unpersisted", warnedEntries[2].effects.overlayPersisted, false);
+	check(
+		"the warned entry records a non-empty warning",
+		typeof warnedEntries[2].effects.overlayWarning === "string" && warnedEntries[2].effects.overlayWarning.length > 0,
+		true,
+	);
+	checkContains(
+		"the entry's warning is the merge failure's message",
+		warnedCalls.join("\n"),
+		warnedEntries[2].effects.overlayWarning,
+	);
+
+	// No: the deny ruling with the deny reason, the classified
+	// directory read-only, no effects, and the baseline verdict
+	resetFenceAskState();
+	const noOutcome = await askLogHandler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		askLogCtx("No"),
+	);
+	check("the logged No blocks with the baseline verdict", JSON.stringify(noOutcome), baselineNoJson);
+	const noEntries = readAskLogEntries();
+	check("the denied run lands exactly one more ask-log line", noEntries.length, 4);
+	const noEntry = noEntries[3];
+	check("the No entry rules deny", noEntry.ruling.decision, "deny");
+	check("the No entry carries the raw refusal choice", noEntry.ruling.choice, "No");
+	checkContains("the No entry's reason is the deny reason", noOutcome.reason, noEntry.ruling.reason);
+	check("the No entry still classifies the candidate's directory", noEntry.directory, "/etc");
+	check("the No entry carries no effects", noEntry.effects, undefined);
+	check("the No entry carries the asking session's cwd", noEntry.cwd, askLogCwd);
+
+	// over-length candidate refusal: the deny entry still lands, with
+	// the directory honestly absent and the same-input gate-off
+	// baseline verdict (the deny reason quotes the candidate, so the
+	// byte-identity pin needs the matching baseline)
+	resetFenceAskState();
+	const overLengthNo = await askLogHandler(
+		{ toolName: "read", input: { path: overLengthCandidate } },
+		askLogCtx("No"),
+	);
+	check(
+		"the over-length refusal blocks with the baseline verdict",
+		JSON.stringify(overLengthNo),
+		baselineOverLengthNoJson,
+	);
+	const overLengthEntries = readAskLogEntries();
+	check("the over-length run lands exactly one more ask-log line", overLengthEntries.length, 5);
+	const overLengthEntry = overLengthEntries[4];
+	check("the over-length refusal rules deny", overLengthEntry.ruling.decision, "deny");
+	check("the over-length refusal carries the raw refusal choice", overLengthEntry.ruling.choice, "No");
+	check("the over-length refusal leaves the directory absent", overLengthEntry.directory, undefined);
+	check("the over-length refusal carries no effects", overLengthEntry.effects, undefined);
+
+	// candidate-less ask answered Yes: the entry records the null
+	// session grant with the directory absent, and the call passes
+	resetFenceAskState();
+	const candidatelessYes = await askLogHandler(
+		{ toolName: "read", input: { path: 123 } },
+		askLogCtx("Yes"),
+	);
+	check("the candidate-less Yes still passes the call", candidatelessYes, undefined);
+	const candidatelessEntries = readAskLogEntries();
+	check("the candidate-less run lands exactly one more ask-log line", candidatelessEntries.length, 6);
+	const candidatelessEntry = candidatelessEntries[5];
+	check("the candidate-less entry rules grant via the user", candidatelessEntry.ruling.decision, "grant");
+	check("the candidate-less entry carries the raw choice", candidatelessEntry.ruling.choice, "Yes");
+	check("the candidate-less entry leaves the directory absent", candidatelessEntry.directory, undefined);
+	check(
+		"the candidate-less entry carries only the null session grant",
+		JSON.stringify(candidatelessEntry.effects),
+		JSON.stringify({ sessionGrant: null }),
+	);
+
+	// candidate-less ask answered "Yes, always": the overlay merge is
+	// skipped for a null grant, so the effects carry no overlay fields
+	resetFenceAskState();
+	const candidatelessAlways = await askLogHandler(
+		{ toolName: "read", input: { path: 123 } },
+		askLogCtx("Yes, always"),
+	);
+	check("the candidate-less Yes, always still passes the call", candidatelessAlways, undefined);
+	const candidatelessAlwaysEntries = readAskLogEntries();
+	check("the candidate-less always run lands exactly one more ask-log line", candidatelessAlwaysEntries.length, 7);
+	check(
+		"the candidate-less always entry carries no overlay fields",
+		JSON.stringify(candidatelessAlwaysEntries[6].effects),
+		JSON.stringify({ sessionGrant: null }),
+	);
+
+	// throwing log write: the verdicts stay byte-identical to the
+	// gate-off baseline while the log warns
+	const askLogBlockerFile = path.join(askLogFixtureRoot, "log-blocker");
+	fs.writeFileSync(askLogBlockerFile, "not a directory");
+	pinAskLogPath(path.join(askLogBlockerFile, "workspace-fence.asks.jsonl"));
+	const blockedWarnCalls = [];
+	const throwingWarn = console.warn;
+	console.warn = (message) => blockedWarnCalls.push(String(message));
+	let throwingYes;
+	let throwingNo;
+	try {
+		throwingYes = await askLogHandler({ toolName: "read", input: { path: "/etc/passwd" } }, askLogCtx("Yes"));
+		throwingNo = await askLogHandler({ toolName: "read", input: { path: "/etc/passwd" } }, askLogCtx("No"));
+	} finally {
+		console.warn = throwingWarn;
+	}
+	check("a failing log write leaves the Yes verdict passing", throwingYes, undefined);
+	check("a failing log write leaves the No verdict byte-identical", JSON.stringify(throwingNo), baselineNoJson);
+	checkContains("a failing log write warns", blockedWarnCalls.join("\n"), "fence ask log: append failed");
+
+	// gate off again: an existing log gains nothing
+	delete process.env[FENCE_ASK_LOG_ENV];
+	pinAskLogPath(askLogPath);
+	const gateOffAgain = await askLogHandler({ toolName: "read", input: { path: "/etc/passwd" } }, askLogCtx("Yes"));
+	check("gate off after entries: the call still passes", gateOffAgain, undefined);
+	check("gate off appends nothing to an existing log", readAskLogEntries().length, 7);
+	check("the section leaves the ask-log gate unset", process.env[FENCE_ASK_LOG_ENV], undefined);
+} finally {
+	if (typeof askLogAmbientRoot === "string") process.env[CHILD_ASK_ROOT_ENV] = askLogAmbientRoot;
+	if (typeof askLogAmbientToken === "string") process.env[CHILD_ASK_TOKEN_ENV] = askLogAmbientToken;
+	delete process.env[FENCE_ASK_LOG_ENV];
+	resetAskLogPath();
+	resetFenceLocalOverlayPath();
+	resetFenceAskState();
+	fs.rmSync(askLogFixtureRoot, { recursive: true, force: true });
+}
+
+if (typeof ambientAskLogGate === "string") process.env[FENCE_ASK_LOG_ENV] = ambientAskLogGate;
+check("the suite leaves the ask-log gate env at its start state", process.env[FENCE_ASK_LOG_ENV], ambientAskLogGate);
 
 const passed = total - failed;
 console.log(`\n${passed}/${total} passed, ${failed} failed`);
