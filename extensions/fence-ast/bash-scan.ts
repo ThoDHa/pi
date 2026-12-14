@@ -8,7 +8,17 @@
  * interpolating heredoc bodies, case patterns, arithmetic, any
  * position), because bash's expansion is not tied to a syntactic
  * position and a position-enumerated check re-opens a silent-allow
- * hole at every position it fails to name. Operand extraction is
+ * hole at every position it fails to name. The EXT-68 safe class
+ * narrows the traversal by node structure alone: an operator-free
+ * expansion whose sole variable-bearing child is a special_variable_name spelling an
+ * integer-valued special parameter ($?, ${?}, $$, $#, $! - values
+ * bash derives from shell state alone, provably integers) records
+ * nothing, while every user-data-bearing expansion (ordinary
+ * variables and the positional digits, @, *, -, subscripted values,
+ * arithmetic, every substitution form) and every operator-carrying
+ * brace form (the indirect bang ${!#}, the length hash ${#?}, case
+ * modification) floors exactly as before.
+ * Operand extraction is
  * deliberately position-aware (the grammar's word positions only):
  * operands are argument pieces, whole file_redirect destinations,
  * assignment and declaration values including array elements, and
@@ -177,7 +187,7 @@ import { withBashParse, type BashSyntaxNode } from "./bash-parser.ts";
 
 /** The bash scope pass's extraction stage for one command, as pure data. */
 export interface BashScanResult {
-	/** The walk met an expansion node (any form bash would expand: $, ${}, $(), $(( )), backticks, process substitution, ANSI-C quoting) anywhere in the parsed tree: one position-blind traversal flags every expansion node the grammar produces (escapes honored by the grammar; single-quoted text exempt except under executor shapes and seam-active heredoc or here-string text carrying a raw $ or backtick). */
+	/** The walk met an expansion node (any form bash would expand: $, ${}, $(), $(( )), backticks, process substitution, ANSI-C quoting) anywhere in the parsed tree: one position-blind traversal flags every expansion node the grammar produces except the safe class, an operator-free expansion whose sole variable-bearing child is a special_variable_name spelling an integer-valued special parameter ($?, ${?}, $$, $#, $! - the value bash derives from shell state alone, provably an integer), which records nothing (an operator-carrying brace form, the indirect bang or the length hash, floors; escapes honored by the grammar; single-quoted text exempt except under executor shapes and seam-active heredoc or here-string text carrying a raw $ or backtick). */
 	substitution: boolean;
 	/** An executor invocation anywhere in one command node's token stream: a shell/su token with a -c or su long --command flag, ssh, eval, or a payload-carrying interpreter (python, node, perl, ruby, php, Rscript, osascript, lua) with its payload flag. Detection is position-independent over the stream, so a prefixed payload (sudo bash -c, watch bash -c, env python3 -c) re-splits exactly as a bare one does. */
 	executor: boolean;
@@ -1779,6 +1789,74 @@ function classifyBoundedSubstitution(node: BashSyntaxNode, source: string): Boun
 }
 
 /**
+ * The brace expansion's operator-field vocabulary, enumerated from the
+ * vendored grammar's node-types.json (the expansion node's operator
+ * field, digest-pinned): the indirect bang, the length hash, the
+ * case-modification letters and marks, and the substring and
+ * default-value operators. An operator-carrying brace form is outside
+ * the safe class whatever its parameter spells: the bang reads user
+ * data indirectly (${!#} is the last-argument idiom), the hash is the
+ * length class the plan defers, so every operator token floors the
+ * node back to the substitution ask. The delimiters (${ and }) are
+ * not operators and do not belong here.
+ */
+const EXPANSION_OPERATOR_TOKENS: ReadonlySet<string> = new Set([
+	"!", "#", "##", "%", "%%", "*", "+", ",", ",,", "-", "/", "/#", "/%", "//",
+	":", ":+", ":-", ":=", ":?", "=", "?", "@",
+	"A", "E", "K", "L", "P", "Q", "U", "^", "^^", "a", "k", "u",
+]);
+
+/**
+ * The integer-valued special parameters whose values bash derives
+ * from shell state alone: ? is the last exit status (0 to 255), $ the
+ * shell's pid, # the positional-argument count, and ! the last
+ * background command's pid. None can carry user data, a path, or a
+ * command's output, so an expansion spelling one of them is provably
+ * integer wherever it stands and joins no substitution ask. The set
+ * is the pinned surface: variable_name spellings (ordinary variables
+ * and the positional digits $0 through $9), @, *, and - stay
+ * excluded (their values are user-controlled strings), so an edit
+ * that adds any of them re-opens the silent-allow hole the refusal
+ * pins name.
+ */
+const BASH_INTEGER_SPECIAL_PARAMETERS: ReadonlySet<string> = new Set(["?", "$", "#", "!"]);
+
+/**
+ * The safe-expansion class test (EXT-68): an operator-free
+ * simple_expansion or brace expansion whose sole named child carrying
+ * the parameter identity is a special_variable_name spelling one of
+ * the integer-valued special parameters. The grammar already
+ * separates the classes ($? parses special_variable_name while $USER
+ * and the positional digits parse variable_name; a subscripted brace
+ * form carries a subscript), so the test keys on node structure, not
+ * on a lexical approximation, and both spellings ($name and ${name})
+ * route through it. The brace form's operator field is unnamed, so
+ * the test probes the non-named children explicitly: any operator
+ * token floors the node, and the sole-named-child invariant is
+ * enforced structurally (a second named child returns false) rather
+ * than left to the grammar's child count, so the safe class stays
+ * exactly the plain spellings regardless of grammar drift.
+ */
+function isIntegerSpecialExpansion(node: BashSyntaxNode): boolean {
+	if (node.type !== "simple_expansion" && node.type !== "expansion") return false;
+	let namedChildren = 0;
+	let integerSpecial = false;
+	for (let i = 0; i < node.childCount; i++) {
+		const child = node.child(i);
+		if (!child) continue;
+		if (!child.isNamed) {
+			if (EXPANSION_OPERATOR_TOKENS.has(child.text)) return false;
+			continue;
+		}
+		namedChildren++;
+		if (namedChildren > 1) return false;
+		if (child.type !== "special_variable_name") return false;
+		integerSpecial = BASH_INTEGER_SPECIAL_PARAMETERS.has(child.text);
+	}
+	return namedChildren === 1 && integerSpecial;
+}
+
+/**
  * The generic expansion traversal: one full-tree walk that floors the
  * substitution ask for every expansion the bounded-substitution
  * classification (EXT-40) cannot clear, wherever the grammar allows
@@ -1794,7 +1872,9 @@ function classifyBoundedSubstitution(node: BashSyntaxNode, source: string): Boun
  * classifies through classifyBoundedSubstitution, and a proven-bounded
  * site records instead of flooring, while every other expansion kind
  * (parameter, brace, arithmetic, process substitution, ANSI-C) floors
- * directly. The walk descends past a classified site to keep the kind
+ * directly - except the EXT-68 safe class, the integer-valued special
+ * parameters, which records nothing. The walk descends past a
+ * classified site to keep the kind
  * list complete: a proven-bounded site carries no expansion of its
  * own, so the descent floors nothing, and an unbounded site's nested
  * expansions record their kinds and floor idempotently.
@@ -1809,7 +1889,7 @@ function flagExpansionSites(node: BashSyntaxNode, acc: ScanAccumulator, source: 
 			acc.boundedSubstitutions.push(site);
 			acc.boundedSiteStarts.add(node.startIndex);
 		}
-	} else if (EXPANSION_NODE_TYPES.has(node.type)) {
+	} else if (EXPANSION_NODE_TYPES.has(node.type) && !isIntegerSpecialExpansion(node)) {
 		acc.substitution = true;
 		const kind = EXPANSION_KIND_NAMES[node.type];
 		if (kind !== undefined) recordSubstitutionKind(acc, kind);
@@ -2043,17 +2123,69 @@ function sedArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] {
 const GREP_PATTERN_FILE_POSITION = "a pattern-file flag value";
 
 /**
+ * grep's valueless short-flag letters (the GNU grep surface whose
+ * letters consume no separate value): the matcher selectors E F G P,
+ * the output and behavior flags i v w x c l L n H h o q s b a I Z,
+ * the recursion flags r R, and the obsolete u y. The value-carrying
+ * letters (e f, plus m A B C d D and the rest) stay unlisted: their
+ * values are unmodeled (a max-count, a context spec, an include or
+ * exclude list), and a value the table does not model can be a file
+ * the tool opens, so those spellings keep the collapse. A cluster is
+ * benign only when every letter is benign: a value-carrying letter
+ * mid-cluster shifts positional accounting the table does not carry,
+ * so -ne collapses (the fail-closed direction; the separated -e form
+ * is modeled).
+ */
+const GREP_VALUELESS_FLAG_LETTERS: ReadonlySet<string> = new Set([
+	"E", "F", "G", "P",
+	"i", "v", "w", "x", "c", "l", "L", "n", "H", "h", "o", "q", "s", "b", "a", "I", "Z",
+	"r", "R", "u", "y",
+]);
+
+/**
+ * The exact long spellings of the same valueless flags. Long forms
+ * outside this exact set (value-carrying flags, =-joined spellings,
+ * abbreviations, rg-only spellings) keep the collapse: the table
+ * models exact words, and drift degrades to ask. -I, -u, and -y have
+ * no long spellings in the GNU surface, so they appear only in the
+ * letter set.
+ */
+const GREP_VALUELESS_LONG_FLAGS: ReadonlySet<string> = new Set([
+	"--extended-regexp", "--fixed-strings", "--basic-regexp", "--perl-regexp",
+	"--ignore-case", "--invert-match", "--word-regexp", "--line-regexp",
+	"--count", "--files-with-matches", "--files-without-match", "--only-matching",
+	"--line-number", "--with-filename", "--no-filename", "--quiet", "--silent",
+	"--byte-offset", "--text", "--null", "--recursive", "--dereference-recursive",
+]);
+
+/** The benign valueless short-cluster test: every letter of the cluster must sit in the valueless letter set (the leading dash is not a letter). */
+function isBenignGrepFlagCluster(text: string): boolean {
+	for (let i = 1; i < text.length; i++) {
+		if (!GREP_VALUELESS_FLAG_LETTERS.has(text[i])) return false;
+	}
+	return true;
+}
+
+/**
  * Argument roles for grep and rg (the EXT-52-1 vocabulary): the first
  * positional (absent -e/--regexp/-f/--file) is the pattern, matched
  * against gated contents and never opened, executed, or re-emitted, so
  * it extracts nothing; every later positional is a file operand and
  * extracts; -e and --regexp values are pattern data and extract
  * nothing; -f and --file values are real file reads and extract with
- * the pattern-file phrase. Fail-closed: any unlisted flag spelling
- * collapses the whole command to the current extraction (null),
+ * the pattern-file phrase. The valueless widening (EXT-68): a short
+ * cluster whose every letter sits in the benign valueless letter set,
+ * and any exact long spelling from the benign long set, extracts
+ * nothing and keeps positional accounting, so the flagged-grep idiom
+ * (grep -n pattern file) stops collapsing the pattern into a path
+ * operand. Fail-closed: any other flag spelling (value-carrying,
+ * =-joined, abbreviated, rg-only) collapses the whole command to the
+ * current extraction (null),
  * because a value this table does not model can be a file the tool
  * opens (the --exclude-from class) and positional roles shift under
- * flag accounting the table does not carry.
+ * flag accounting the table does not carry. The set serves rg too:
+ * rg's extra valueless spellings stay unlisted and degrade to ask,
+ * the fail-closed drift property.
  */
 function grepArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
 	const roles: ArgExtractionRole[] = argTokens.map(() => ({ extract: true, extraPieces: [], position: null }));
@@ -2109,6 +2241,15 @@ function grepArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
 					roles[i].extraPieces.push({ text: text.slice(2), position: GREP_PATTERN_FILE_POSITION });
 					continue;
 				}
+			}
+			if (!text.startsWith("--")) {
+				if (isBenignGrepFlagCluster(text)) {
+					roles[i].extract = false;
+					continue;
+				}
+			} else if (GREP_VALUELESS_LONG_FLAGS.has(text)) {
+				roles[i].extract = false;
+				continue;
 			}
 			return null;
 		}
