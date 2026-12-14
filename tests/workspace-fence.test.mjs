@@ -3867,6 +3867,41 @@ try {
 		(await scan(`rm -rf -- "/etc/ext69-q/x"`)).dangerExempt,
 		false,
 	);
+	// The fix-round pins (the review deposits 03-review.md Findings 1-3,
+	// the manager disposition): the number-glued concatenation carries a
+	// child whose bytes the processed-text join drops, so the operand
+	// rule refuses the token structurally and the operand evidence names
+	// the argv bash hands rm (777/tmp/x, a relative path); the
+	// escape-bearing brace split parses into separately confinement-
+	// checked pieces (piece-level confinement refuses the relative
+	// piece, no plain-piece claim), and the string-first glued shapes
+	// stay refused as the fail-closed residual (the CR-between-pieces
+	// precedent).
+	check(
+		"scan refuses a number-glued concatenation operand (child bytes the join drops make the token unfaithful)",
+		(await scan(`rm -rf 777"/tmp/x"`)).dangerExempt,
+		false,
+	);
+	check(
+		"scan extracts the number-glued operand as the argv bash hands rm (the number bytes visible)",
+		JSON.stringify((await scan(`rm -rf 777"/tmp/x"`)).operands),
+		JSON.stringify(["777/tmp/x"]),
+	);
+	check(
+		"scan refuses an escape-bearing brace-split operand (piece-level confinement checks each split piece)",
+		(await scan(`rm -rf /tmp/p{\\a\\/b\\/c,\\/\\.\\.\\/\\.\\.\\/\\.\\.\\/etc}`)).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses the string-first glued shape (a plain word after a quoted piece; the fail-closed residual)",
+		(await scan(`rm -rf "/tmp/x"z`)).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses the raw-string-glued shape (a plain word after the quoted middle piece; the fail-closed residual)",
+		(await scan(`rm -rf /tm'p/x'y`)).dangerExempt,
+		false,
+	);
 
 	// red-first danger matrix over the AST (real-scope roots: confined
 	// operands resolve inside the real tmpdir the exemption names)
@@ -4325,6 +4360,11 @@ try {
 		["quoted relative operand", "rm -rf './ext69-rel'", "ask"],
 		["quoted flag", 'rm "-rf" /tmp/ext69-q/a', "ask"],
 		["quoted non-confined operand after the -- separator", 'rm -rf -- "/etc/ext69-q/x"', "ask"],
+		// The number-glued concatenation (777"/tmp/x") carries a child
+		// whose bytes the processed-text join drops, so the operand rule
+		// refuses the token structurally and the gate asks; the operand
+		// evidence names the argv bash hands rm (777/tmp/x, relative).
+		["number-glued quoted operand", 'rm -rf 777"/tmp/x"', "ask"],
 		["redirect", "rm -rf /tmp/a > /etc/passwd", "ask"],
 		["stderr redirect", "rm -rf /tmp/a 2>&1", "ask"],
 		// FLIP (the subshell leniency, the one new exemption grant): the
@@ -4347,7 +4387,7 @@ try {
 		["ls is not gated", "ls /tmp", "pass"],
 		["cat is not gated", "cat /tmp/pg-rem/file", "pass"],
 	];
-	check("the ported corpus accounts for all 89 cases plus the EXT-69-1 pins", dangerCases.length, 100);
+	check("the ported corpus accounts for all 89 cases plus the EXT-69-1 pins", dangerCases.length, 101);
 	for (const [label, command, expected] of dangerCases) {
 		check(`corpus: ${label}`, (await realBashGate({ input: { command } })).action, expected);
 	}

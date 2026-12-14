@@ -940,7 +940,12 @@ function processedTextOf(node: BashSyntaxNode): string {
  * String pieces carry the double-quote five-follower rule applied
  * before the split, so a backslash-newline pair glues its surrounding
  * text the way bash removes it and every piece is argv text; raw_string
- * pieces keep backslashes literally.
+ * pieces keep backslashes literally. A concatenation's number child
+ * (the grammar's bare numeric node, as in 777"/tmp/x") is bytes the
+ * argument-shape filter would otherwise drop, so its text glues onto
+ * the adjacent piece: bash hands the bytes through inside one word,
+ * and an operand evidence without them would name a path bash does
+ * not remove.
  */
 function piecesOfNode(node: BashSyntaxNode): string[] {
 	switch (node.type) {
@@ -960,10 +965,24 @@ function piecesOfNode(node: BashSyntaxNode): string[] {
 		}
 		case "concatenation": {
 			const parts: string[] = [];
+			let leadingGlue = "";
 			for (let i = 0; i < node.childCount; i++) {
 				const child = node.child(i);
-				if (child && ARG_NODE_TYPES.has(child.type)) parts.push(...piecesOfNode(child));
+				if (!child) continue;
+				if (child.type === "number") {
+					const text = processedTextOf(child);
+					if (parts.length > 0) parts[parts.length - 1] += text;
+					else leadingGlue += text;
+					continue;
+				}
+				if (!ARG_NODE_TYPES.has(child.type)) continue;
+				const childPieces = piecesOfNode(child);
+				if (childPieces.length === 0) continue;
+				childPieces[0] = leadingGlue + childPieces[0];
+				leadingGlue = "";
+				parts.push(...childPieces);
 			}
+			if (leadingGlue !== "") parts.push(leadingGlue);
 			return parts.flatMap((piece) => piece.split(bashWhitespaceSplit)).filter((piece) => piece.length > 0);
 		}
 		default:
@@ -1443,17 +1462,28 @@ function wordStreamDangerClasses(words: string[]): string[] {
  * hands rm: the premise the quoted-operand widening (EXT-69-1) stands
  * on. Strings, raw strings, and escaped words resolve text faithfully
  * (quoting and escapes change no path resolution). A concatenation is
- * faithful only when no bare-word piece follows the first: unquoted
- * word adjacency beyond the glued position is bash's brace split
- * (tree-sitter folds /tmp/{a,b} into one concatenation of plain words),
- * and a brace-expanded word's joined processed text is not the runtime
- * argv (one token enters rm as several words), so the joined text
- * confining proves nothing - the shape refuses. The glued prefix form
- * (rm -rf"/tmp/x", one plain word at the first position) stays
- * faithful: bash glues it into one argv, and its joined text fails the
- * confinement rule on its own. Translated strings and every unmodeled
- * node type refuse; a translated string's $" marker carries a raw
- * dollar anyway, which the substitution bias refuses first.
+ * faithful only when every piece is an argument-shape node and no
+ * bare-word piece follows the first. A child outside the argument
+ * shapes (the grammar's number node, as in 777"/tmp/x": bytes the
+ * processed-text join drops) makes the token unfaithful outright, so
+ * the confinement check never judges a text bash did not hand rm.
+ * Unquoted word adjacency beyond the glued position is refused by the
+ * plain-piece discriminator (tree-sitter folds brace-split spellings
+ * such as /tmp/{a,b} into concatenations of pieces), which is not
+ * exactly bash's brace split: the pieces of one operand token are
+ * individually confinement-checked tokens, so a brace-split shape
+ * whose pieces carry escapes still refuses through piece-level
+ * confinement, the grammar splitting it at the comma into separately
+ * checked operand tokens. The glued prefix form (rm -rf"/tmp/x", one
+ * plain word at the first position) stays faithful: bash glues it
+ * into one argv, and its joined text fails the confinement rule on
+ * its own. One fail-closed residual rides the discriminator: a
+ * faithful string-first glued shape (rm -rf "/tmp/x"z, the
+ * string-first image of the glued prefix form) refuses with it,
+ * recorded per the CR-between-pieces precedent rather than modeled.
+ * Translated strings and every unmodeled node type refuse; a
+ * translated string's $" marker carries a raw dollar anyway, which
+ * the substitution bias refuses first.
  */
 function quotedOperandIsArgvFaithful(token: DangerToken): boolean {
 	const node = token.node;
@@ -1462,7 +1492,7 @@ function quotedOperandIsArgvFaithful(token: DangerToken): boolean {
 		let sawPiece = false;
 		for (let i = 0; i < node.childCount; i++) {
 			const child = node.child(i);
-			if (!child || !ARG_NODE_TYPES.has(child.type)) continue;
+			if (!child || !ARG_NODE_TYPES.has(child.type)) return false;
 			if (sawPiece && isPlainWordNode(child)) return false;
 			sawPiece = true;
 		}
