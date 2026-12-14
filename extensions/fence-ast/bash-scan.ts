@@ -1470,11 +1470,12 @@ function wordStreamDangerClasses(words: string[]): string[] {
  * Unquoted word adjacency beyond the glued position is refused by the
  * plain-piece discriminator (tree-sitter folds brace-split spellings
  * such as /tmp/{a,b} into concatenations of pieces), which is not
- * exactly bash's brace split: the pieces of one operand token are
- * individually confinement-checked tokens, so a brace-split shape
- * whose pieces carry escapes still refuses through piece-level
- * confinement, the grammar splitting it at the comma into separately
- * checked operand tokens. The glued prefix form (rm -rf"/tmp/x", one
+ * exactly bash's brace split: the grammar splits a brace-bearing
+ * operand at the brace, the pre-brace text and the whole brace
+ * content landing as separately confinement-checked pieces, so
+ * escape-bearing brace-split shapes refuse through the confinement
+ * rule over those pieces (the content piece failing the dotdot or
+ * relative checks), never through a claim about comma-split tokens. The glued prefix form (rm -rf"/tmp/x", one
  * plain word at the first position) stays faithful: bash glues it
  * into one argv, and its joined text fails the confinement rule on
  * its own. One fail-closed residual rides the discriminator: a
