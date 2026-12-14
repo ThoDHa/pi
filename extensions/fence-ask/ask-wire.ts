@@ -24,7 +24,8 @@
  * root path in PISCOPE_ASK_FORWARDING_ROOT and the child's spawn token
  * in PISCOPE_ASK_CHILD_TOKEN; childProvisioningEnv is the pinned
  * fragment the subagent extension merges into the child's spawn env
- * (unit FENCE-1-2). The token is a uuid v4 issued by the parent's
+ * (unit FENCE-1-2), and childProvisioningFromEnv is the validated
+ * read-back of that pair from any process's env. The token is a uuid v4 issued by the parent's
  * subagent extension and registered in the grant ledger
  * (grant-ledger.ts) before the child starts; the serving loop admits
  * only asks carrying a token it issued, and a root path embedding the
@@ -146,6 +147,24 @@ export function childProvisioningEnv(provisioning: ChildProvisioning): Record<st
 		[CHILD_ASK_ROOT_ENV]: provisioning.forwardingRoot,
 		[CHILD_ASK_TOKEN_ENV]: provisioning.childToken,
 	};
+}
+
+/**
+ * The child provisioning the spawn env carries, validated, or null:
+ * the read-back half of childProvisioningEnv. Lives here beside the
+ * env keys and validators it reads, so leaf modules (ask-log.ts) can
+ * consume it without importing the fs-bearing channel module. Null
+ * means this process carries no usable forwarded-ask provisioning;
+ * callers stamp that as the parent role or the non-child posture.
+ */
+export function childProvisioningFromEnv(
+	env: NodeJS.ProcessEnv = process.env,
+): { root: string; token: string } | null {
+	const root = env[CHILD_ASK_ROOT_ENV];
+	const token = env[CHILD_ASK_TOKEN_ENV];
+	if (typeof root !== "string" || !isValidForwardingRoot(root)) return null;
+	if (typeof token !== "string" || token.length === 0) return null;
+	return { root, token };
 }
 
 /** Requests subdirectory under a forwarding root (GPS layout). */

@@ -36,7 +36,12 @@
  *   known secrets (the parent side's child token or served root
  *   riding in ask text) through the redact option, swept in both raw
  *   and JSON-escaped spelling, and no environment variable value is
- *   ever read into an entry.
+ *   ever read into an entry. Residual, stated not claimed away: a
+ *   free-text field capped at its bound can cut inside a secret and
+ *   leave the secret's prefix in the line, which the exact-match
+ *   sweep cannot match; a prefix of a uuid token or tmpdir root
+ *   carries nothing exploitable, and the 0600 user-private file
+ *   bounds the exposure.
  * - Append: one fs.appendFileSync per entry, newline-terminated,
  *   mode 0600 at creation. appendFileSync opens, writes, and closes
  *   per entry and never holds a descriptor across entries; a held
@@ -68,12 +73,11 @@
  *   failure lands on console.warn and never propagates, so a log
  *   failure never changes the caller's outcome, never throws into a
  *   serving tick, and never blocks the dialog flow.
- * - Cycle safety: this module imports childProvisioningFromEnv from
- *   ask-channel.ts, and the serving hook will import logAskEvent
- *   back from here, the family's first module cycle. The cycle is
- *   safe because both bindings are hoisted function declarations
- *   accessed only at call time; never access either binding during
- *   module evaluation.
+ * - Cycle safety: childProvisioningFromEnv lives in ask-wire.ts
+ *   beside the env keys it reads, so this module imports only
+ *   ask-wire.ts and stays a leaf: the serving hook imports logAskEvent
+ *   from here through ask-channel.ts and no ask-log-to-ask-channel
+ *   edge ever forms a module cycle.
  * - Io seam: AskLogIo injects append/stat/rename/unlink for suites,
  *   mirroring FenceOverlayMergeIo (omitted members are the real
  *   filesystem), so the rotation, mode, and failure pins run without
@@ -84,12 +88,12 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
-import { childProvisioningFromEnv } from "./ask-channel.ts";
 import {
 	MAX_IDENTITY_LENGTH,
 	MAX_PATH_LENGTH,
 	MAX_REASON_LENGTH,
 	MAX_TOOL_NAME_LENGTH,
+	childProvisioningFromEnv,
 } from "./ask-wire.ts";
 
 /** The gate: any non-empty value enables logging, unset or empty keeps it off. */
@@ -220,7 +224,14 @@ export interface AskLogOptions {
 	maxBytes?: number;
 	/** The rotated siblings kept; defaults to LOG_ROTATION_KEEP. */
 	keep?: number;
-	/** Caller-known secrets swept from the line beside the provisioning-derived ones; the parent side passes the child token and served root it knows. */
+	/**
+	 * Caller-known secrets swept from the line beside the
+	 * provisioning-derived ones; the parent side passes the child
+	 * token and the served root it knows. Opaque secret values only,
+	 * tokens and paths: the sweep rewrites every occurrence in the
+	 * serialized line, so a JSON structural fragment or a short
+	 * common substring would corrupt the line's own structure.
+	 */
 	redact?: string[];
 }
 
@@ -233,12 +244,14 @@ function capText(value: unknown, bound: number): string | undefined {
 }
 
 /**
- * The JSON-escaped spelling of a never-logged value, so a redaction
- * also matches the value inside a serialized string where backslash
- * and quote escaping would hide the raw form.
+ * The JSON-escaped spelling of a never-logged value: exactly the form
+ * the serialized line carries inside a string, derived from
+ * JSON.stringify itself so the full escape grammar (backslash, quote,
+ * and every control character) is covered, not a hand-rolled subset
+ * a control-character secret could slip past.
  */
 function jsonEscaped(value: string): string {
-	return value.replace(/\\/g, "\\\\").replace(/"/g, '\\"');
+	return JSON.stringify(value).slice(1, -1);
 }
 
 /**

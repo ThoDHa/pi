@@ -42,6 +42,32 @@
  *   a dropChildAsk eviction with no deny memory, because no authority
  *   ruled. Refused unknown children get silence and a deleted file:
  *   an unregistered identity burns its own wait bound fail-closed.
+ * - logServingAskEvent is this module's gated ask-log write (the
+ *   EXT-70 hook B): every resolution the serving sweep produces
+ *   lands one entry in the machine-local ask log through ask-log.ts.
+ *   ruleOnOutstanding logs ask-ruled with the ruling and the session
+ *   grant it produced, provenance from promptProvenanceForRequest,
+ *   and a null ruling logs ask-dropped with no deny memory; the
+ *   admit-outcome switch logs ask-auto for granted-dedup,
+ *   denied-dedup, and denied-cap (via and reason from the written
+ *   wire decision, provenance from the registry's childIdentity,
+ *   because these classes never pend and promptProvenanceForRequest
+ *   has nothing bound there) and ask-refused for an unknown child
+ *   with the provenance honestly absent; the eviction paths parse
+ *   the ask file before deleteAskFile so expireStaleAsks-driven
+ *   ask-dropped entries carry the tool, directory, evidence, and
+ *   the registry provenance, each honestly absent when the file no
+ *   longer describes the ask or the child is no longer registered.
+ *   The eviction read is gated alongside the write, so a gate-off
+ *   tick performs zero reads on the stale-eviction path. Every
+ *   write is gated on FENCE_ASK_LOG (zero I/O when off),
+ *   fail-safe (a log failure never changes a sweep outcome), and
+ *   redacts the ask's child token and the served root in raw and
+ *   JSON-escaped spelling, so a middle logging a grandchild's ask
+ *   never serializes the grandchild's token. The aged orphan-file
+ *   sweeps stay unlogged by design: their evictions were already
+ *   logged under the inserts above, or the files are never-admitted
+ *   garbage.
  * - askPromptTitle composes the ctx.ui prompt title from the ask and
  *   the provenance, naming the child, the dispatch label, the resolved
  *   path, and the ask evidence, ending in the Allow? question.
@@ -75,8 +101,6 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
 	ASK_FILE_SUFFIX,
-	CHILD_ASK_ROOT_ENV,
-	CHILD_ASK_TOKEN_ENV,
 	MAX_REASON_LENGTH,
 	POLL_INTERVAL_MS,
 	askFileName,
@@ -85,16 +109,22 @@ import {
 	decisionMatchesRequest,
 	forwardingRequestsDir,
 	forwardingResponsesDir,
-	isValidForwardingRoot,
 	parseForwardedAsk,
 	parseForwardedDecision,
 	serializeForwardedAsk,
 	serializeForwardedDecision,
 } from "./ask-wire.ts";
 import type { DecisionVia, ForwardedAsk, ForwardedDecision } from "./ask-wire.ts";
+
+// The validated provisioning reader lives in ask-wire.ts beside the
+// env keys it reads; this re-export keeps the existing importers on
+// their ask-channel import path while ask-log.ts consumes ask-wire
+// directly, so no ask-log-to-ask-channel module edge exists.
+export { childProvisioningFromEnv } from "./ask-wire.ts";
 import {
 	ASK_HOST_STALE_MS,
 	admitChildAsk,
+	childIdentity,
 	dropChildAsk,
 	expireStaleAsks,
 	pendingRequestLocation,
@@ -102,6 +132,8 @@ import {
 	resolveChildAsk,
 } from "./grant-ledger.ts";
 import type { AskPromptProvenance } from "./grant-ledger.ts";
+import { askLogGateEnabled, logAskEvent } from "./ask-log.ts";
+import type { AskLogEntry, AskLogProvenance } from "./ask-log.ts";
 
 /** The default wait between response polls inside the child flow. */
 const FLOW_POLL_MS = POLL_INTERVAL_MS;
@@ -213,17 +245,6 @@ export function deleteDecisionFile(root: string, requestId: string): void {
 	} catch {
 		// The child may have consumed and removed it already.
 	}
-}
-
-/** The child provisioning the spawn env carries, validated, or null. */
-export function childProvisioningFromEnv(
-	env: NodeJS.ProcessEnv = process.env,
-): { root: string; token: string } | null {
-	const root = env[CHILD_ASK_ROOT_ENV];
-	const token = env[CHILD_ASK_TOKEN_ENV];
-	if (typeof root !== "string" || !isValidForwardingRoot(root)) return null;
-	if (typeof token !== "string" || token.length === 0) return null;
-	return { root, token };
 }
 
 /** One child-side forward flow's resolution. */
@@ -351,6 +372,13 @@ export interface TickOptions {
 	now?: () => number;
 	/** The staleness bound; defaults to the locked host bound. */
 	maxAge?: number;
+	/**
+	 * Suite probe firing immediately before the eviction's gated read,
+	 * once per read attempt with the evicted request id: a gate-off
+	 * tick never reaches the read, which is how the zero-read pin
+	 * observes the gate. Production callers omit it.
+	 */
+	probeEvictionRead?: (requestId: string) => void;
 }
 
 /** What one serving sweep did, for pins and diagnostics. */
@@ -363,6 +391,40 @@ export interface TickSummary {
 	servedDeny: number;
 	swept: number;
 	unparseable: number;
+}
+
+/**
+ * The registry-bound provenance for one auto-resolved ask: the spawn
+ * registry's identity for the ask's token plus the parsed ask's own
+ * grant-scope directory. The auto classes (dedup, cap) never pend,
+ * so promptProvenanceForRequest has no binding for them and this is
+ * the capture that works; null only when the registry has no
+ * identity for the token.
+ */
+function servingProvenanceFor(ask: ForwardedAsk): AskLogProvenance | null {
+	const identity = childIdentity(ask.childToken);
+	if (identity === undefined) return null;
+	return { agentName: identity.agentName, dispatchLabel: identity.dispatchLabel, directory: ask.resolvedPath };
+}
+
+/**
+ * One gated serving-loop log write: the gate is checked here so a
+ * disabled log performs zero work, and the call is wrapped so no
+ * future failure-posture change in ask-log.ts can throw into the
+ * sweep. The redact list carries the ask's child token and the
+ * served root, whichever role logs: a middle proxying a grandchild's
+ * ask never serializes the grandchild's token, and no serving entry
+ * carries a forwarding root path.
+ */
+function logServingAskEvent(entry: AskLogEntry, redact: string[]): void {
+	if (!askLogGateEnabled()) return;
+	try {
+		logAskEvent(entry, { redact });
+	} catch {
+		// logAskEvent is fail-safe (it warns and never throws); this
+		// guard keeps the sweep's outcomes independent of the module's
+		// failure posture even if that contract drifts.
+	}
 }
 
 /**
@@ -387,6 +449,21 @@ export async function serveForwardingRootTick(options: TickOptions): Promise<Tic
 		unparseable: 0,
 	};
 	for (const evictedId of expireStaleAsks(nowMs, maxAge)) {
+		const name = askLogGateEnabled() ? askFileName(evictedId) : null;
+		if (name !== null) options.probeEvictionRead?.(evictedId);
+		const text = name === null ? null : readFileSyncOrNull(path.join(forwardingRequestsDir(root), name));
+		const evictedAsk = text === null ? null : parseForwardedAsk(text);
+		logServingAskEvent(
+			{
+				surface: "serving",
+				kind: "ask-dropped",
+				tool: evictedAsk?.toolName,
+				directory: evictedAsk?.resolvedPath,
+				evidence: evictedAsk?.reason,
+				provenance: evictedAsk === null ? null : servingProvenanceFor(evictedAsk),
+			},
+			evictedAsk === null ? [root] : [evictedAsk.childToken, root],
+		);
 		deleteAskFile(root, evictedId);
 	}
 	const sweepAgeMs = maxAge * 2;
@@ -418,6 +495,7 @@ export async function serveForwardingRootTick(options: TickOptions): Promise<Tic
 				// drop it fail-closed rather than prompt without evidence.
 				dropChildAsk(requestId);
 				deleteAskFile(root, requestId);
+				logServingAskEvent({ surface: "serving", kind: "ask-dropped" }, [root]);
 				summary.unparseable++;
 			}
 			continue;
@@ -431,19 +509,44 @@ export async function serveForwardingRootTick(options: TickOptions): Promise<Tic
 		switch (outcome.kind) {
 			case "refused-unknown-child":
 				deleteAskFile(root, requestId);
+				logServingAskEvent(
+					{
+						surface: "serving",
+						kind: "ask-refused",
+						tool: ask.toolName,
+						directory: ask.resolvedPath,
+						evidence: ask.reason,
+						provenance: null,
+					},
+					[ask.childToken, root],
+				);
 				summary.refused++;
 				break;
 			case "granted-dedup":
-				writeForwardedDecision(root, outcome.decision);
-				deleteAskFile(root, requestId);
-				summary.servedDedup++;
-				break;
 			case "denied-dedup":
-			case "denied-cap":
+			case "denied-cap": {
 				writeForwardedDecision(root, outcome.decision);
 				deleteAskFile(root, requestId);
-				summary.servedDeny++;
+				logServingAskEvent(
+					{
+						surface: "serving",
+						kind: "ask-auto",
+						tool: ask.toolName,
+						directory: ask.resolvedPath,
+						evidence: ask.reason,
+						provenance: servingProvenanceFor(ask),
+						ruling: {
+							decision: outcome.decision.decision,
+							via: outcome.decision.via,
+							reason: outcome.decision.reason,
+						},
+					},
+					[ask.childToken, root],
+				);
+				if (outcome.kind === "granted-dedup") summary.servedDedup++;
+				else summary.servedDeny++;
 				break;
+			}
 			case "coalesced":
 			case "queued":
 				break;
@@ -475,6 +578,11 @@ async function ruleOnOutstanding(
 	const provenance = promptProvenanceForRequest(requestId);
 	if (provenance === null) return;
 	summary.prompted++;
+	const logProvenance: AskLogProvenance = {
+		agentName: provenance.agentName,
+		dispatchLabel: provenance.dispatchLabel,
+		directory: provenance.directory,
+	};
 	let ruling: boolean | RuledDenial | null;
 	try {
 		ruling = await options.handler(ask, provenance);
@@ -482,6 +590,17 @@ async function ruleOnOutstanding(
 		ruling = null;
 	}
 	if (ruling === null) {
+		logServingAskEvent(
+			{
+				surface: "serving",
+				kind: "ask-dropped",
+				tool: ask.toolName,
+				directory: ask.resolvedPath,
+				evidence: ask.reason,
+				provenance: logProvenance,
+			},
+			[ask.childToken, options.root],
+		);
 		dropChildAsk(requestId);
 		deleteAskFile(options.root, requestId);
 		summary.dropped++;
@@ -500,6 +619,24 @@ async function ruleOnOutstanding(
 		}
 		deleteAskFile(options.root, decision.requestId);
 	}
+	logServingAskEvent(
+		{
+			surface: "serving",
+			kind: "ask-ruled",
+			tool: ask.toolName,
+			directory: ask.resolvedPath,
+			evidence: ask.reason,
+			provenance: logProvenance,
+			ruling: {
+				decision: outcome.decisions[0].decision,
+				via: outcome.decisions[0].via,
+				reason: outcome.decisions[0].reason,
+			},
+			effects:
+				outcome.grants.length > 0 ? { sessionGrant: outcome.grants[0].directory } : undefined,
+		},
+		[ask.childToken, options.root],
+	);
 	summary.resolved++;
 }
 

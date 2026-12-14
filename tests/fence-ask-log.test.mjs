@@ -18,7 +18,9 @@
  * omitted-versus-null distinction, role parent/middle
  * from the provisioning env, and the never-logged redaction of the
  * child spawn token and the forwarding root path plus the
- * caller-supplied redact list for the parent-side secrets), the 0600 create
+ * caller-supplied redact list for the parent-side secrets, both
+ * sweeps deriving each secret's JSON-escaped spelling from
+ * JSON.stringify itself so control characters are covered too), the 0600 create
  * mode and in-order whole-line appends, the best-effort size-bounded
  * rotation (the exact unlink/rename chain including a first rotation
  * over absent siblings, the total footprint bound at the semantic
@@ -446,6 +448,40 @@ withProvisioning(undefined, undefined, () => {
 		).includes('qu\\"ote-secret'),
 		false,
 	);
+});
+
+// Control characters serialize under JSON escape spellings (a tab
+// becomes the two characters backslash and t), so the sweep derives
+// each secret's escaped spelling from JSON.stringify itself; pins for
+// both sweeps cover a secret carrying a control character.
+withProvisioning("/tmp/valid-forwarding-root", "tab-token\tvalue", () => {
+	const controlLine = serializeAskLogEntry({
+		surface: "serving",
+		kind: "ask-ruled",
+		evidence: "the child carried tab-token\tvalue through its evidence text",
+	});
+	check("a control-character provisioning token never appears raw", controlLine.includes("tab-token\tvalue"), false);
+	check(
+		"a control-character provisioning token never survives its JSON-escaped spelling",
+		controlLine.includes("tab-token\\tvalue"),
+		false,
+	);
+	checkContains("the marker stands where the control-character token rode in", controlLine, "[redacted]");
+});
+
+withProvisioning(undefined, undefined, () => {
+	const callerControlLine = serializeAskLogEntry(
+		{ surface: "serving", kind: "ask-ruled", evidence: "evidence carries newline-secret\nvalue inside" },
+		process.env,
+		["newline-secret\nvalue"],
+	);
+	check("a control-character caller secret never appears raw", callerControlLine.includes("newline-secret\nvalue"), false);
+	check(
+		"a control-character caller secret never survives its JSON-escaped spelling",
+		callerControlLine.includes("newline-secret\\nvalue"),
+		false,
+	);
+	checkContains("the marker stands where the control-character caller secret rode", callerControlLine, "[redacted]");
 });
 
 await withGateFixture("1", async (fixturePath) => {
