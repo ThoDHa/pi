@@ -71,6 +71,14 @@
  * - askPromptTitle composes the ctx.ui prompt title from the ask and
  *   the provenance, naming the child, the dispatch label, the resolved
  *   path, and the ask evidence, ending in the Allow? question.
+ * - composeForwardedAskReason is the pinned reason-body grammar's
+ *   single composition point (EXT-69 Part B: candidate, then classes
+ *   and scope detail, then the labeled command text), escaping C0
+ *   control bytes at that point and middle-eliding an over-bound
+ *   command text with the explicit marker under MAX_REASON_LENGTH;
+ *   escapeControlBytesForDisplay is the same control-escape helper the
+ *   fence's interactive danger title applies at its own composition
+ *   point.
  *
  * Nested dispatch (report 13 DC-1, designed within the wire
  * contracts): a dispatched child that dispatches its own children
@@ -698,10 +706,78 @@ function sweepAgedResponseFiles(root: string, nowMs: number, sweepAgeMs: number,
 }
 
 /**
+ * The reason-body label introducing the command text, the pinned
+ * grammar's final field (EXT-69 Part B, shared contract: candidate,
+ * then classes and scope detail, then the labeled command text).
+ */
+export const ASK_REASON_COMMAND_LABEL = "\nCommand: ";
+
+/**
+ * The explicit marker an over-bound command text carries at its elided
+ * middle: never a silent tail slice, so a long command cannot render a
+ * benign prefix (the command name and flags lead the head, trailing
+ * operands keep the tail, and the marker labels the evidence partial).
+ */
+export const ASK_REASON_COMMAND_ELIDED = "[command text elided]";
+
+const CONTROL_BYTE_SPELLINGS = [
+	"^@", "^A", "^B", "^C", "^D", "^E", "^F", "^G", "^H", "^I", "^J", "^K", "^L", "^M",
+	"^N", "^O", "^P", "^Q", "^R", "^S", "^T", "^U", "^V", "^W", "^X", "^Y", "^Z", "^[",
+	"^\\", "^]", "^^", "^_",
+];
+
+const CONTROL_BYTE_PATTERN = /[\u0000-\u001f]/g;
+
+/**
+ * Spell a text's C0 control bytes (0x00-0x1f, ESC included) as visible
+ * caret notation (^M, ^[, ^I), so terminal line-rewrite bytes cannot
+ * spoof the visible evidence a user rules on (EXT-69 DC3). Printable
+ * bytes pass through unchanged, so ordinary text renders verbatim.
+ */
+export function escapeControlBytesForDisplay(text: string): string {
+	return text.replace(CONTROL_BYTE_PATTERN, (byte) => CONTROL_BYTE_SPELLINGS[byte.charCodeAt(0)]);
+}
+
+/**
+ * Compose a forwarded ask's reason body under the pinned shared
+ * grammar (EXT-69 Part B, cross-referenced by EXT-64 and EXT-70): the
+ * escaping candidate first, then the ask evidence's classes and scope
+ * detail, then the labeled command text as the final field when one
+ * exists. The command text's control bytes are escaped at this single
+ * composition point, and an over-bound text is middle-elided with the
+ * explicit marker, so the composed body stays within MAX_REASON_LENGTH
+ * whenever the candidate-and-evidence head leaves room for the label;
+ * the bound slices downstream of this point (the flow's write bound
+ * and the nested-proxy compose bound) stay no-ops for that flow. A
+ * head that alone meets the bound returns unmodified, where the
+ * downstream bound slices govern as before.
+ *
+ * @param candidate The verdict's escaping candidate, the body's lead field.
+ * @param askEvidence The ask verdict's policy detail (classes and scope detail).
+ * @param commandText The gated command's text when the gated call carries one; omitted for path-tool asks.
+ * @returns The composed reason body, at most MAX_REASON_LENGTH characters when the head fits.
+ */
+export function composeForwardedAskReason(candidate: string, askEvidence: string, commandText?: string): string {
+	const head = `${candidate}: ${askEvidence}`;
+	if (typeof commandText !== "string" || commandText.length === 0) return head;
+	const budget = MAX_REASON_LENGTH - head.length - ASK_REASON_COMMAND_LABEL.length;
+	if (budget <= 0) return head;
+	const safeCommand = escapeControlBytesForDisplay(commandText);
+	if (safeCommand.length <= budget) return `${head}${ASK_REASON_COMMAND_LABEL}${safeCommand}`;
+	const visible = budget - ASK_REASON_COMMAND_ELIDED.length;
+	if (visible <= 0) return head;
+	const headKeep = Math.floor(visible / 2);
+	const tailKeep = visible - headKeep;
+	return `${head}${ASK_REASON_COMMAND_LABEL}${safeCommand.slice(0, headKeep)}${ASK_REASON_COMMAND_ELIDED}${safeCommand.slice(safeCommand.length - tailKeep)}`;
+}
+
+/**
  * The ctx.ui prompt title for one forwarded ask (advisor memo F5):
  * provenance comes from the caller's registry-bound lookup, never from
- * the wire fields; the ask's own evidence rides the body. Mirrors the
- * fence's interactive title shape, ending in the Allow? question.
+ * the wire fields; the ask's own evidence rides the body, and a body
+ * composed by composeForwardedAskReason carries the command text as
+ * its final labeled field. Mirrors the fence's interactive title
+ * shape, ending in the Allow? question.
  */
 export function askPromptTitle(ask: ForwardedAsk, provenance: AskPromptProvenance): string {
 	return `⚠️ ${ask.toolName} outside the allowed scope, requested by child session ${provenance.agentName} (${provenance.dispatchLabel}):\n\n  ${provenance.directory}\n\n${ask.reason}\n\nAllow?`;

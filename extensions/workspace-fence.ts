@@ -424,7 +424,6 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import {
 	ASK_WAIT_ENV,
 	MAX_PATH_LENGTH,
-	MAX_REASON_LENGTH,
 	grantScopeDirectory,
 	resolveAskWaitMs,
 } from "./fence-ask/ask-wire.ts";
@@ -433,7 +432,7 @@ import { appliedSelfGrants, applyGrantToSelf, recordParentGrant } from "./fence-
 import { runBashScan, DANGER_CLASS_RECURSIVE_REMOVE } from "./fence-ast/bash-scan.ts";
 import type { BashScanResult } from "./fence-ast/bash-scan.ts";
 import { GRAMMAR_ARTIFACT_FILES, GRAMMAR_DIGEST_PINS } from "./fence-ast/grammar-pins.ts";
-import { childProvisioningFromEnv, forwardOutOfScopeAsk } from "./fence-ask/ask-channel.ts";
+import { childProvisioningFromEnv, composeForwardedAskReason, escapeControlBytesForDisplay, forwardOutOfScopeAsk } from "./fence-ask/ask-channel.ts";
 import { askLogGateEnabled, logAskEvent } from "./fence-ask/ask-log.ts";
 
 /**
@@ -1505,6 +1504,8 @@ export type PathGateDecision =
 			grantCandidate?: string;
 			/** The ask verdict's policy detail, the evidence the forwarded prompt body renders. */
 			askEvidence?: string;
+			/** The gated bash command's text (EXT-69 Part B), the forwarded evidence's final labeled grammar field. Present on danger-branch blocks; absent where the gated call carries no command text. */
+			commandText?: string;
 	};
 
 /** Everything decidePathToolCall needs from one tool_call event. */
@@ -1881,7 +1882,7 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 	const home = call.home ?? os.homedir();
 	const commandText = typeof call.input.command === "string" ? call.input.command : String(call.input.command);
 	const askBash = (detail: string): PathGateDecision =>
-		assembleGateDecision(call.toolName, { path: commandText, scope: "ask", detail }, call.hasUI, call.approved);
+		assembleGateDecision(call.toolName, { path: escapeControlBytesForDisplay(commandText), scope: "ask", detail }, call.hasUI, call.approved);
 	const sealReasons: string[] = [];
 	let sealLabel = "";
 	if (effectiveSeal.degraded) {
@@ -1964,14 +1965,14 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 		const denyReason = `${call.toolName} blocked by the workspace-fence: ${detail}`;
 		if (!call.hasUI) {
 			if (candidate !== undefined && dangerClasses.every((className) => className === DANGER_CLASS_RECURSIVE_REMOVE)) {
-				return { action: "block", reason: `${denyReason}${HEADLESS_REMEDY}`, grantCandidate: candidate, askEvidence: detail };
+				return { action: "block", reason: `${denyReason}${HEADLESS_REMEDY}`, grantCandidate: candidate, askEvidence: detail, commandText };
 			}
 			return { action: "block", reason: `${denyReason}${HEADLESS_REMEDY}` };
 		}
 		if (call.approved === undefined) {
 			return {
 				action: "ask",
-				title: `⚠️ Dangerous bash command:\n\n  ${commandText}\n\n${detail}\n\nAllow?`,
+				title: `⚠️ Dangerous bash command:\n\n  ${escapeControlBytesForDisplay(commandText)}\n\n${detail}\n\nAllow?`,
 				denyReason,
 				grantCandidate: candidate,
 			};
@@ -2161,6 +2162,8 @@ export interface HeadlessForwardCall {
 	candidate: string;
 	/** The ask verdict's policy detail, rendered in the forwarded prompt body. */
 	askEvidence: string;
+	/** The gated command's text (EXT-69 Part B), composed into the reason body's final labeled field; omitted when the gated call carries no command text. */
+	commandText?: string;
 	/** The child provisioning the spawn env carried. */
 	provisioning: { root: string; token: string };
 	/** The bounded wait; defaults to resolveAskWaitMs over the env override. */
@@ -2180,7 +2183,11 @@ export type HeadlessForwardDecision = { action: "pass" } | { action: "block"; re
  * candidate per the form-aware grant-key contract, run the bounded
  * channel flow, apply an approval to this child's own verdicts via
  * applyGrantToSelf, and resolve into pass or a fail-closed block
- * carrying the flow's actionable reason. The parent's approval binds
+ * carrying the flow's actionable reason. The reason body is composed
+ * at the pinned grammar's single composition point
+ * (composeForwardedAskReason): candidate, then classes and scope
+ * detail, then the labeled command text when one exists, control-safe
+ * and within the wire bound. The parent's approval binds
  * this child only: the applied set feeds the per-call allowed-roots
  * build (childScopedAllowedRoots), never another process's scope.
  */
@@ -2192,7 +2199,7 @@ export async function forwardHeadlessAsk(call: HeadlessForwardCall): Promise<Hea
 		childToken: call.provisioning.token,
 		toolName: call.toolName,
 		directory,
-		reason: `${call.candidate}: ${call.askEvidence}`.slice(0, MAX_REASON_LENGTH),
+		reason: composeForwardedAskReason(call.candidate, call.askEvidence, call.commandText),
 		identityAgentName: `pid-${process.pid}`,
 		identityDispatchLabel: path.basename(process.cwd()),
 		waitMs,
@@ -2275,6 +2282,7 @@ export default function (pi: ExtensionAPI) {
 						toolName: event.toolName,
 						candidate: decision.grantCandidate,
 						askEvidence: decision.askEvidence ?? "",
+						commandText: decision.commandText,
 						provisioning,
 					});
 					if (forward.action === "pass") return undefined;

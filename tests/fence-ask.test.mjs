@@ -64,6 +64,16 @@
  * value (delimiter join, empty-to-empty, Q4 parent cwd riding the
  * value, parent-own grants reaching the value).
  *
+ * The EXT-69 Part B surface pins the forwarded ask's command-text
+ * evidence: the pinned reason-body grammar composed at the single
+ * composition point (candidate, then classes and scope detail, then
+ * the labeled command text), C0 and ESC control bytes escaped there,
+ * an over-bound command text middle-elided with the explicit marker
+ * under MAX_REASON_LENGTH so the downstream bound slices stay no-ops,
+ * the parent-side prompt rendering the body it already carries, and
+ * the two-choice shape, the registry-bound provenance, and the
+ * reading-b non-persistence holding unchanged.
+ *
  * The EXT-70 hook B surface pins the serving sweep's gated ask-log
  * entries: one redacted entry per resolution class (ruled, auto,
  * refused, dropped), provenance from promptProvenanceForRequest or
@@ -101,6 +111,7 @@ import {
 	isValidForwardedAsk,
 	isValidForwardedDecision,
 	isValidForwardingRoot,
+	MAX_REASON_LENGTH,
 	parseForwardedAsk,
 	parseForwardedDecision,
 	resolveAskWaitMs,
@@ -146,11 +157,15 @@ import {
 	sessionGrantedDirectories,
 } from "../extensions/fence-ask/grant-ledger.ts";
 import {
+	ASK_REASON_COMMAND_ELIDED,
+	ASK_REASON_COMMAND_LABEL,
 	askPromptTitle,
 	childProvisioningFromEnv,
+	composeForwardedAskReason,
 	createForwardingRootDirs,
 	deleteAskFile,
 	deleteDecisionFile,
+	escapeControlBytesForDisplay,
 	forwardOutOfScopeAsk,
 	readForwardedDecision,
 	requestIdsIn,
@@ -172,6 +187,7 @@ import {
 	pinAskLogPath,
 	resetAskLogPath,
 } from "../extensions/fence-ask/ask-log.ts";
+import { decideBashToolCall, forwardHeadlessAsk } from "../extensions/workspace-fence.ts";
 
 let failed = 0;
 let total = 0;
@@ -1840,6 +1856,151 @@ checkContains("the prompt title names the registry dispatch label", titleText, "
 checkContains("the prompt title names the resolved path", titleText, "/opt/title-target");
 checkContains("the prompt title carries the ask evidence", titleText, "title fixture reason");
 checkContains("the prompt title asks for the ruling", titleText, "Allow?");
+
+// --- EXT-69 Part B: the command text in the forwarded ask evidence --
+// The pinned reason-body grammar (candidate, then classes and scope
+// detail, then the labeled command text) composed at the single
+// composition point, control-safe under the wire bound, asserted by
+// presence within the grammar; the parent-side prompt renders the body
+// it already carries; the two-choice shape, the registry-bound
+// provenance, and the reading-b non-persistence hold unchanged.
+
+const ext69Candidate = "/opt/ext69-escaping-candidate";
+const ext69Evidence = "recursive remove; resolves outside the session cwd, the temp directory, and every extra allowed root";
+const ext69Command = 'rm -rf "/tmp/ext69-demo"';
+
+const ext69PlainBody = composeForwardedAskReason(ext69Candidate, ext69Evidence);
+checkContains("the body without command text leads with the candidate", ext69PlainBody, ext69Candidate);
+checkContains("the body without command text carries the ask evidence", ext69PlainBody, ext69Evidence);
+check("a body without command text carries no command label", ext69PlainBody.includes(ASK_REASON_COMMAND_LABEL), false);
+
+const ext69Body = composeForwardedAskReason(ext69Candidate, ext69Evidence, ext69Command);
+checkContains("the command body carries the candidate", ext69Body, ext69Candidate);
+checkContains("the command body carries the ask evidence", ext69Body, ext69Evidence);
+checkContains("the command body carries the labeled command text", ext69Body, ASK_REASON_COMMAND_LABEL + ext69Command);
+check(
+	"the grammar orders the candidate and evidence before the command label",
+	ext69Body.indexOf(ext69Evidence) < ext69Body.indexOf(ASK_REASON_COMMAND_LABEL),
+	true,
+);
+
+const ext69Provenance = { requestId: randomUUID(), childToken: randomUUID(), agentName: "worker-registry", dispatchLabel: "registry label", directory: ext69Candidate };
+const ext69CommandTitle = askPromptTitle(
+	createForwardedAsk({ ...askFields, requestId: randomUUID(), reason: ext69Body }),
+	ext69Provenance,
+);
+checkContains("the prompt renders the command text through the reason body", ext69CommandTitle, ASK_REASON_COMMAND_LABEL + ext69Command);
+checkContains("the prompt keeps the registry agent with a command body", ext69CommandTitle, "worker-registry");
+checkContains("the prompt keeps the registry dispatch label with a command body", ext69CommandTitle, "registry label");
+checkContains("the prompt still asks for the ruling with a command body", ext69CommandTitle, "Allow?");
+
+// DC3: C0 controls and ESC never reach the body raw; the caret
+// spellings do, at the same composition point.
+const ext69ControlBody = composeForwardedAskReason(ext69Candidate, ext69Evidence, "rm -rf /tmp/ext69-cr\r/tmp-esc\x1b/tmp-tab\tail");
+check("a raw CR byte never reaches the reason body", ext69ControlBody.includes("\r"), false);
+check("a raw ESC byte never reaches the reason body", ext69ControlBody.includes("\x1b"), false);
+check("a raw tab byte never reaches the reason body", ext69ControlBody.includes("\t"), false);
+checkContains("the CR byte renders as its caret spelling", ext69ControlBody, "^M");
+checkContains("the ESC byte renders as its caret spelling", ext69ControlBody, "^[");
+checkContains("the tab byte renders as its caret spelling", ext69ControlBody, "^I");
+check("the escape helper leaves printable text verbatim", escapeControlBytesForDisplay("rm -rf /tmp/plain"), "rm -rf /tmp/plain");
+
+// The askBash scope-title surface escapes the command text with the
+// same helper where the askBash lambda feeds it in as the verdict path,
+// so no askBash branch's title renders a raw CR or ESC byte.
+const ext69AskBashDecision = await decideBashToolCall({
+	toolName: "bash",
+	input: { command: "echo $(whoami)\r\x1b[31mred" },
+	sessionCwd: "/tmp",
+	allowedRoots: ["/tmp"],
+	hasUI: true,
+	seal: { degraded: false, reasons: [] },
+	scan: async () => ({ interposed: null, substitution: true }),
+});
+check("the injected substitution scan asks under UI", ext69AskBashDecision.action, "ask");
+check("a raw CR byte never reaches the askBash title", ext69AskBashDecision.title.includes("\r"), false);
+check("a raw ESC byte never reaches the askBash title", ext69AskBashDecision.title.includes("\x1b"), false);
+checkContains("the askBash title renders the CR caret spelling", ext69AskBashDecision.title, "^M");
+checkContains("the askBash title renders the ESC caret spelling", ext69AskBashDecision.title, "^[");
+checkContains("the askBash title still names the command head", ext69AskBashDecision.title, "echo $(whoami)");
+checkContains("the askBash title ends in the prompt", ext69AskBashDecision.title, "Allow?");
+
+// An over-bound command text middle-elides with the explicit marker:
+// the command head and the trailing operands stay visible, never a
+// benign-prefix tail slice.
+const ext69LongCommand = `rm -rf ${"a".repeat(3000)} ${"b".repeat(3000)}`;
+const ext69ElidedBody = composeForwardedAskReason(ext69Candidate, ext69Evidence, ext69LongCommand);
+check("the over-bound command composes within the reason bound", ext69ElidedBody.length <= MAX_REASON_LENGTH, true);
+checkContains("the elided body carries the explicit marker", ext69ElidedBody, ASK_REASON_COMMAND_ELIDED);
+checkContains("the elided body keeps the command head", ext69ElidedBody, "rm -rf aaaa");
+checkContains("the elided body keeps the trailing operands", ext69ElidedBody, "b".repeat(60));
+check("the elided body never carries the full over-bound text", ext69ElidedBody.includes(ext69LongCommand), false);
+
+// Long-prefix pin: a candidate and classes consuming most of the bound
+// still compose within it, so the downstream bound slices (the flow
+// write bound and the nested-proxy compose bound) stay no-ops.
+const ext69BigCandidate = `/opt/${"c".repeat(1950)}`;
+const ext69BigEvidence = `recursive remove; ${"d".repeat(1900)}`;
+const ext69BigBody = composeForwardedAskReason(ext69BigCandidate, ext69BigEvidence, `rm -rf ${"e".repeat(4000)}`);
+check("a bound-consuming prefix still composes within the bound", ext69BigBody.length <= MAX_REASON_LENGTH, true);
+check("the composed body reaches the bound only through the command budget", ext69BigBody.length > MAX_REASON_LENGTH - 100, true);
+checkContains("the long-prefix body opens with the candidate", ext69BigBody, ext69BigCandidate);
+checkContains("the long-prefix body keeps the elision marker", ext69BigBody, ASK_REASON_COMMAND_ELIDED);
+checkContains("the long-prefix body keeps the command tail", ext69BigBody, "e".repeat(40));
+
+// The forward flow itself writes the composed body: the real
+// forwardHeadlessAsk against a real root, the written request's reason
+// carrying the grammar end to end.
+resetFenceAskState();
+{
+	const ext69FlowRoot = path.join(os.tmpdir(), `fence-ask-suite-ext69-${randomUUID()}`);
+	createForwardingRootDirs(ext69FlowRoot);
+	const ext69Flow = forwardHeadlessAsk({
+		toolName: "bash",
+		candidate: ext69Candidate,
+		askEvidence: ext69Evidence,
+		commandText: ext69Command,
+		provisioning: { root: ext69FlowRoot, token: randomUUID() },
+		waitMs: 400,
+		pollMs: 20,
+		sleep,
+	});
+	const ext69RequestId = await waitFor(() => {
+		const ids = requestIdsIn(ext69FlowRoot);
+		return ids.length === 1 ? ids[0] : null;
+	});
+	check("the forwarded ask wrote exactly one request file", ext69RequestId !== null, true);
+	const ext69Written = JSON.parse(fs.readFileSync(path.join(ext69FlowRoot, "requests", `${ext69RequestId}.json`), "utf8"));
+	checkContains("the written ask body carries the candidate", ext69Written.reason, ext69Candidate);
+	checkContains("the written ask body carries the ask evidence", ext69Written.reason, ext69Evidence);
+	checkContains("the written ask body carries the labeled command text", ext69Written.reason, ASK_REASON_COMMAND_LABEL + ext69Command);
+	const ext69Outcome = await ext69Flow;
+	check("the unanswered forward resolves to a fail-closed block", ext69Outcome.action, "block");
+	check("the unanswered forward grants nothing", appliedSelfGrants().length, 0);
+	fs.rmSync(ext69FlowRoot, { recursive: true, force: true });
+}
+resetFenceAskState();
+
+// Reading-b: a child-ask ruling on a command-carrying ask records the
+// grant as a per-child row only, never into the parent-own composition
+// set, and persists nothing.
+resetFenceAskState();
+{
+	const ext69RbToken = randomUUID();
+	const ext69RbOther = randomUUID();
+	registerLiveChild(ext69RbToken, "worker-reading-b", "reading-b dispatch", 60_000);
+	registerLiveChild(ext69RbOther, "worker-reading-b-other", "other dispatch", 60_000);
+	const ext69RbDir = "/opt/ext69-reading-b";
+	const ext69RbRequestId = randomUUID();
+	check("the command-carrying ask admits as outstanding", admitChildAsk(ext69RbRequestId, ext69RbToken, ext69RbDir, 60_100).kind, "outstanding");
+	resolveChildAsk(ext69RbRequestId, true, 60_200);
+	check("the child-ask grant stays a per-child row", hasGrantForChild(ext69RbToken, ext69RbDir), true);
+	check("the child-ask grant binds no other child", hasGrantForChild(ext69RbOther, ext69RbDir), false);
+	check("the child-ask grant never enters the parent-own composition set", parentGrantedDirectories().length, 0);
+	resetFenceAskState();
+	check("the child-ask grant persists nothing across reset", grantsForChild(ext69RbToken).length, 0);
+}
+resetFenceAskState();
 
 // --- unit 1-3: the cross-process harness pin ----------------------
 // A real node child process plays the child role against a real root
