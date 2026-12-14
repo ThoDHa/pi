@@ -63,6 +63,14 @@
  * and the composed inherited roots serialized into the child env
  * value (delimiter join, empty-to-empty, Q4 parent cwd riding the
  * value, parent-own grants reaching the value).
+ *
+ * The EXT-70 hook B surface pins the serving sweep's gated ask-log
+ * entries: one redacted entry per resolution class (ruled, auto,
+ * refused, dropped), provenance from promptProvenanceForRequest or
+ * the childIdentity capture the auto classes and the evictions
+ * need, the eviction's read gated with the write (zero reads when
+ * the gate is off), and the middle role under provisioned env
+ * never serializing a grandchild's differing token.
  */
 
 import * as path from "node:path";
@@ -158,6 +166,12 @@ import {
 	servingMaxAgeMs,
 	stopForwardingServer,
 } from "../extensions/fence-ask/serve.ts";
+import {
+	ASK_LOG_FILE_NAME,
+	FENCE_ASK_LOG_ENV,
+	pinAskLogPath,
+	resetAskLogPath,
+} from "../extensions/fence-ask/ask-log.ts";
 
 let failed = 0;
 let total = 0;
@@ -2671,6 +2685,385 @@ resetFenceAskState();
 		resetFenceAskState();
 	}
 }
+resetFenceAskState();
+
+// --- EXT-70 hook B: the serving sweep's gated ask-log entries --------
+// Every resolution class the serving tick produces lands one gated,
+// redacted entry in the machine-local ask log through ask-log.ts.
+// The pins run the real tick against a pinned fixture log: the ruled
+// outcomes (grant, boolean deny, structured cap denial, null-ruling
+// drop) with promptProvenanceForRequest's registry provenance, the
+// auto outcomes (granted-dedup, denied-dedup, denied-cap) whose
+// provenance can only come from the registry's childIdentity capture,
+// the refused unknown child with provenance honestly absent, the
+// stale eviction carrying the parsed ask's fields and the registry
+// provenance (honestly absent for a child the registry no longer
+// knows), the eviction read gated with the write (zero reads when
+// the gate is off), the unparseable drop with the evidence honestly
+// absent, the gate writing no file when off, the child token and
+// served root excluded from every entry, and the middle role under
+// provisioned env never serializing a grandchild's differing token.
+
+// Run `body` with the gate on and the log path pinned to a fresh
+// hermetic fixture file; the gate env and the pin restore afterwards
+// and the fixture directory goes.
+async function withLogFixture(body) {
+	const savedGate = process.env[FENCE_ASK_LOG_ENV];
+	const fixtureDir = fs.mkdtempSync(path.join(os.tmpdir(), "fence-ask-serving-log-"));
+	const fixturePath = path.join(fixtureDir, ASK_LOG_FILE_NAME);
+	pinAskLogPath(fixturePath);
+	process.env[FENCE_ASK_LOG_ENV] = "1";
+	try {
+		await body(fixturePath);
+	} finally {
+		if (savedGate === undefined) delete process.env[FENCE_ASK_LOG_ENV];
+		else process.env[FENCE_ASK_LOG_ENV] = savedGate;
+		resetAskLogPath();
+		fs.rmSync(fixtureDir, { recursive: true, force: true });
+	}
+}
+
+// One serving-log scenario: a pinned gate-on fixture log plus a fresh
+// forwarding root and a fresh ledger, both torn down afterwards.
+async function servingLogScenario(body) {
+	await withLogFixture(async (fixturePath) => {
+		resetFenceAskState();
+		const scenarioRoot = path.join(os.tmpdir(), `fence-ask-serving-root-${randomUUID()}`);
+		createForwardingRootDirs(scenarioRoot);
+		try {
+			await body(fixturePath, scenarioRoot);
+		} finally {
+			resetFenceAskState();
+			fs.rmSync(scenarioRoot, { recursive: true, force: true });
+		}
+	});
+}
+
+function readLogLines(filePath) {
+	try {
+		return fs.readFileSync(filePath, "utf8").split("\n").filter((line) => line.length > 0);
+	} catch {
+		return [];
+	}
+}
+
+function servingAsk(childToken, directory, reason) {
+	return createForwardedAsk({
+		requestId: randomUUID(),
+		childToken,
+		agentName: "wire-asserted-name",
+		dispatchLabel: "wire-asserted-label",
+		toolName: "read",
+		resolvedPath: directory,
+		reason,
+		askedAt: 1_000,
+	});
+}
+
+async function tickScenario(root, handler, nowMs, maxAge = 1_000, extra = {}) {
+	return serveForwardingRootTick({ root, handler, now: () => nowMs, maxAge, ...extra });
+}
+
+const REDACTED_MARKER = "[redacted]";
+
+const savedLogProvisionRoot = process.env[CHILD_ASK_ROOT_ENV];
+const savedLogProvisionToken = process.env[CHILD_ASK_TOKEN_ENV];
+delete process.env[CHILD_ASK_ROOT_ENV];
+delete process.env[CHILD_ASK_TOKEN_ENV];
+try {
+	// The handler-ruled grant: one ask-ruled entry with the ledger
+	// provenance, the user via, and the session grant effect.
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		const ruledChild = randomUUID();
+		registerLiveChild(ruledChild, "log-worker-a", "log dispatch a", 30_000);
+		writeForwardedAsk(scenarioRoot, servingAsk(ruledChild, "/opt/log-ruled-grant", `ruled grant ask citing ${ruledChild}`));
+		await tickScenario(scenarioRoot, async () => true, 40_000);
+		const lines = readLogLines(fixturePath);
+		check("the ruled-grant tick wrote exactly one entry", lines.length, 1);
+		const entry = JSON.parse(lines[0]);
+		check("the ruled entry stamps the serving surface", entry.surface, "serving");
+		check("the ruled entry carries kind ask-ruled", entry.kind, "ask-ruled");
+		check("the unprovisioned tick's entries stamp role parent", entry.role, "parent");
+		check("the ruled entry names the gated tool", entry.tool, "read");
+		check("the ruled entry names the grant directory", entry.directory, "/opt/log-ruled-grant");
+		check("the ruled entry carries the redacted evidence", entry.evidence, `ruled grant ask citing ${REDACTED_MARKER}`);
+		check("the ruled entry records the grant decision", entry.ruling.decision, "grant");
+		check("the ruled entry records the user via", entry.ruling.via, "user");
+		check("the ruled entry carries the ledger grant reason", entry.ruling.reason, ASK_USER_GRANT_REASON);
+		check("the ruled entry names the registry agent", entry.provenance.agentName, "log-worker-a");
+		check("the ruled entry names the registry dispatch label", entry.provenance.dispatchLabel, "log dispatch a");
+		check("the ruled entry carries the ledger directory provenance", entry.provenance.directory, "/opt/log-ruled-grant");
+		check("the ruled entry records the session grant effect", entry.effects.sessionGrant, "/opt/log-ruled-grant");
+		check("the ruled entry carries ts and pid", typeof entry.ts === "string" && Number.isInteger(entry.pid), true);
+		check("the ruled entry never carries the child token", lines[0].includes(ruledChild), false);
+		checkContains("the swept token leaves the redaction marker in the ruled entry", lines[0], REDACTED_MARKER);
+		check("the ruled entry never carries the served root", lines[0].includes(scenarioRoot), false);
+	});
+
+	// The boolean deny: the deny decision with the honest user via and
+	// no session grant effect.
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		const denyChild = randomUUID();
+		registerLiveChild(denyChild, "log-worker-d", "log dispatch d", 30_000);
+		writeForwardedAsk(scenarioRoot, servingAsk(denyChild, "/opt/log-ruled-deny", "ruled deny ask evidence"));
+		await tickScenario(scenarioRoot, async () => false, 40_000);
+		const entry = JSON.parse(readLogLines(fixturePath)[0]);
+		check("the ruled deny carries the deny decision", entry.ruling.decision, "deny");
+		check("the ruled deny carries the user via", entry.ruling.via, "user");
+		check("the ruled deny carries the ledger deny reason", entry.ruling.reason, ASK_USER_DENY_REASON);
+		check("the ruled deny records no session grant effect", "effects" in entry, false);
+	});
+
+	// The structured cap denial across a proxy hop: the entry records
+	// the authority's own via and reason, not the user's word.
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		const proxyChild = randomUUID();
+		registerLiveChild(proxyChild, "log-worker-p", "log dispatch p", 30_000);
+		writeForwardedAsk(scenarioRoot, servingAsk(proxyChild, "/opt/log-ruled-cap", "proxied cap ask evidence"));
+		await tickScenario(scenarioRoot, async () => ({ answer: false, via: "cap", reason: "cap crossed at the hop above" }), 40_000);
+		const entry = JSON.parse(readLogLines(fixturePath)[0]);
+		check("the structured cap denial stays an ask-ruled entry", entry.kind, "ask-ruled");
+		check("the structured cap denial records the honest cap via", entry.ruling.via, "cap");
+		check("the structured cap denial carries the authority's reason", entry.ruling.reason, "cap crossed at the hop above");
+	});
+
+	// The null ruling: one ask-dropped entry with the ask fields and
+	// provenance, no ruling, no deny memory.
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		const dropChild = randomUUID();
+		registerLiveChild(dropChild, "log-worker-n", "log dispatch n", 30_000);
+		writeForwardedAsk(scenarioRoot, servingAsk(dropChild, "/opt/log-null-drop", "null ruling ask evidence"));
+		await tickScenario(scenarioRoot, async () => null, 40_000);
+		const lines = readLogLines(fixturePath);
+		const entry = JSON.parse(lines[0]);
+		check("the null ruling writes one ask-dropped entry", entry.kind, "ask-dropped");
+		check(
+			"the ask-dropped entry carries the ask's fields",
+			`${entry.tool},${entry.directory},${entry.evidence}`,
+			"read,/opt/log-null-drop,null ruling ask evidence",
+		);
+		check("the ask-dropped entry keeps the registry provenance", entry.provenance.agentName, "log-worker-n");
+		check("the ask-dropped entry records no ruling", "ruling" in entry, false);
+	});
+
+	// The granted-dedup auto outcome: the entry's provenance can only
+	// come from the registry's childIdentity capture, so the agent name
+	// is asserted right here (these classes never pend).
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		const dedupChild = randomUUID();
+		registerLiveChild(dedupChild, "log-worker-g", "log dispatch g", 30_000);
+		writeForwardedAsk(scenarioRoot, servingAsk(dedupChild, "/opt/log-dedup", "dedup first ask evidence"));
+		await tickScenario(scenarioRoot, async () => true, 40_000);
+		writeForwardedAsk(scenarioRoot, servingAsk(dedupChild, "/opt/log-dedup", `dedup second ask citing ${dedupChild}`));
+		await tickScenario(scenarioRoot, async () => true, 40_100);
+		const lines = readLogLines(fixturePath);
+		const entries = lines.map((line) => JSON.parse(line));
+		const auto = entries.find((parsed) => parsed.kind === "ask-auto") ?? null;
+		check("the two ruled hops logged exactly two entries", entries.length, 2);
+		check("the granted-dedup ask logged an ask-auto entry", auto !== null, true);
+		check("the ask-auto entry records the session-dedup via", auto !== null && auto.ruling ? auto.ruling.via : "none", "session-dedup");
+		check("the ask-auto entry records the grant decision", auto !== null && auto.ruling ? auto.ruling.decision : "none", "grant");
+		check("the ask-auto entry carries the dedup reason", auto !== null && auto.ruling ? auto.ruling.reason : "none", ASK_SESSION_DEDUP_REASON);
+		check("the ask-auto provenance pins the registry agent through childIdentity", auto !== null && auto.provenance ? auto.provenance.agentName : "none", "log-worker-g");
+		check("the ask-auto provenance carries the dispatch label", auto !== null && auto.provenance ? auto.provenance.dispatchLabel : "none", "log dispatch g");
+		check("the ask-auto provenance carries the ask directory", auto !== null && auto.provenance ? auto.provenance.directory : "none", "/opt/log-dedup");
+		check("no dedup entry carries the child token", lines.every((line) => !line.includes(dedupChild)), true);
+	});
+
+	// The denied-dedup auto outcome: the session's denial memory
+	// answering from memory records the session-deny via.
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		const memoryChild = randomUUID();
+		registerLiveChild(memoryChild, "log-worker-m", "log dispatch m", 30_000);
+		writeForwardedAsk(scenarioRoot, servingAsk(memoryChild, "/opt/log-deny-memory", "deny memory first ask"));
+		await tickScenario(scenarioRoot, async () => false, 40_000);
+		writeForwardedAsk(scenarioRoot, servingAsk(memoryChild, "/opt/log-deny-memory", "deny memory second ask"));
+		await tickScenario(scenarioRoot, async () => true, 40_100);
+		const auto = readLogLines(fixturePath).map((line) => JSON.parse(line)).find((parsed) => parsed.kind === "ask-auto") ?? null;
+		check("the deny-memory ask logged an ask-auto entry", auto !== null, true);
+		check("the deny-memory entry records the session-deny via", auto !== null && auto.ruling ? auto.ruling.via : "none", "session-deny");
+		check("the deny-memory entry records the deny decision", auto !== null && auto.ruling ? auto.ruling.decision : "none", "deny");
+		check("the deny-memory entry carries the session deny reason", auto !== null && auto.ruling ? auto.ruling.reason : "none", ASK_SESSION_DENY_REASON);
+	});
+
+	// The denied-cap auto outcome: one outstanding plus a full queue
+	// ends in the policy denial, logged with the capped child's
+	// registry provenance.
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		const capChild = randomUUID();
+		registerLiveChild(capChild, "log-worker-c", "log dispatch c", 30_000);
+		for (const directory of ["/opt/log-cap-1", "/opt/log-cap-2", "/opt/log-cap-3", "/opt/log-cap-4"]) {
+			writeForwardedAsk(scenarioRoot, servingAsk(capChild, directory, `cap ladder ask for ${directory}`));
+			await tickScenario(scenarioRoot, null, 40_000);
+		}
+		writeForwardedAsk(scenarioRoot, servingAsk(capChild, "/opt/log-cap-5", "cap ladder fifth ask"));
+		await tickScenario(scenarioRoot, null, 40_100);
+		const entries = readLogLines(fixturePath).map((line) => JSON.parse(line));
+		check("the pended ladder asks log no entries until resolution", entries.length, 1);
+		check("the capped ask logged an ask-auto entry", entries[0].kind, "ask-auto");
+		check("the cap entry records the cap via", entries[0].ruling.via, "cap");
+		check("the cap entry records the deny decision", entries[0].ruling.decision, "deny");
+		check("the cap entry carries the policy reason", entries[0].ruling.reason, ASK_CAP_DENY_REASON);
+		check("the cap entry provenance names the capped child", entries[0].provenance.agentName, "log-worker-c");
+	});
+
+	// The refused unknown child: an ask-refused entry with the refused
+	// ask's fields, the provenance honestly absent, and the unknown
+	// token swept from the line.
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		const strangerToken = randomUUID();
+		writeForwardedAsk(scenarioRoot, servingAsk(strangerToken, "/opt/log-refused", `unknown child citing ${strangerToken}`));
+		await tickScenario(scenarioRoot, async () => true, 40_000);
+		const lines = readLogLines(fixturePath);
+		const entry = JSON.parse(lines[0]);
+		check("the unknown child's ask logged an ask-refused entry", entry.kind, "ask-refused");
+		check(
+			"the refused entry carries the refused ask's fields",
+			`${entry.tool},${entry.directory},${entry.evidence}`,
+			`read,/opt/log-refused,unknown child citing ${REDACTED_MARKER}`,
+		);
+		check("the refused entry's provenance is honestly absent", "provenance" in entry, false);
+		check("the refused entry records no ruling", "ruling" in entry, false);
+		check("the refused entry never carries the unknown token", lines[0].includes(strangerToken), false);
+	});
+
+	// The stale eviction: the tick parses the ask file before deleting
+	// it, so the ask-dropped entry carries the tool, directory, and
+	// evidence of the ask it evicted, and the registry provenance; the
+	// probe pins the gated read firing exactly once when the gate is on.
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		const staleChild = randomUUID();
+		registerLiveChild(staleChild, "log-worker-s", "log dispatch s", 30_000);
+		const staleAsk = servingAsk(staleChild, "/opt/log-stale", `stale ask citing ${staleChild}`);
+		writeForwardedAsk(scenarioRoot, staleAsk);
+		const probeCalls = [];
+		await tickScenario(scenarioRoot, null, 40_000, 1_000, { probeEvictionRead: (id) => probeCalls.push(id) });
+		check("the stale ask pends on the first tick", requestIdsIn(scenarioRoot).length, 1);
+		check("the pend tick performed no eviction read", probeCalls.length, 0);
+		await tickScenario(scenarioRoot, null, 41_500, 1_000, { probeEvictionRead: (id) => probeCalls.push(id) });
+		checkDeep("the gated-on eviction read fired exactly once", probeCalls, [staleAsk.requestId]);
+		const lines = readLogLines(fixturePath);
+		const entry = JSON.parse(lines[0]);
+		check("the stale eviction logged exactly one entry", lines.length, 1);
+		check("the eviction entry carries kind ask-dropped", entry.kind, "ask-dropped");
+		check("the eviction entry records the evicted ask's tool", entry.tool, "read");
+		check("the eviction entry records the evicted ask's directory", entry.directory, "/opt/log-stale");
+		check("the eviction entry records the evicted ask's evidence", entry.evidence, `stale ask citing ${REDACTED_MARKER}`);
+		check("the eviction entry stamps the registry agentName", entry.provenance.agentName, "log-worker-s");
+		check("the eviction entry stamps the registry dispatchLabel", entry.provenance.dispatchLabel, "log dispatch s");
+		check("the eviction entry provenance carries the ask directory", entry.provenance.directory, "/opt/log-stale");
+		check("the eviction entry never carries the evicted child's token", lines[0].includes(staleChild), false);
+		check("the evicted request file is gone", requestIdsIn(scenarioRoot).length, 0);
+	});
+
+	// The dead child's eviction: the registry no longer knows the token
+	// when the stale ask is evicted, so the entry keeps the ask fields
+	// but its provenance is honestly absent.
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		const deadChild = randomUUID();
+		registerLiveChild(deadChild, "log-worker-x", "log dispatch x", 30_000);
+		writeForwardedAsk(scenarioRoot, servingAsk(deadChild, "/opt/log-dead", `dead child ask citing ${deadChild}`));
+		await tickScenario(scenarioRoot, null, 40_000);
+		getFenceAskState().liveChildren.delete(deadChild);
+		await tickScenario(scenarioRoot, null, 41_500);
+		const lines = readLogLines(fixturePath);
+		const entry = JSON.parse(lines[0]);
+		check("the dead child's eviction logged exactly one entry", lines.length, 1);
+		check("the dead child's eviction carries kind ask-dropped", entry.kind, "ask-dropped");
+		check(
+			"the dead child's entry keeps the evicted ask's fields",
+			`${entry.tool},${entry.directory},${entry.evidence}`,
+			`read,/opt/log-dead,dead child ask citing ${REDACTED_MARKER}`,
+		);
+		check("the dead child's provenance is honestly absent", "provenance" in entry, false);
+		check("the dead child's token never appears in the entry", lines[0].includes(deadChild), false);
+		check("the dead child's request file is gone", requestIdsIn(scenarioRoot).length, 0);
+	});
+
+	// The unparseable drop: the file can no longer describe the ask,
+	// so the ask-dropped entry's evidence is honestly absent.
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		const junkChild = randomUUID();
+		registerLiveChild(junkChild, "log-worker-j", "log dispatch j", 30_000);
+		const junkAsk = servingAsk(junkChild, "/opt/log-junk", "junk ask evidence");
+		writeForwardedAsk(scenarioRoot, junkAsk);
+		await tickScenario(scenarioRoot, null, 40_000);
+		fs.writeFileSync(path.join(scenarioRoot, REQUESTS_DIR_NAME, askFileName(junkAsk.requestId)), "this is not json");
+		const summary = await tickScenario(scenarioRoot, async () => true, 40_100);
+		const entry = JSON.parse(readLogLines(fixturePath)[0]);
+		check("the unparseable drop logged an ask-dropped entry", entry.kind, "ask-dropped");
+		check("the unparseable drop counted in the summary", summary.unparseable, 1);
+		check("the unparseable drop's evidence is honestly absent", "evidence" in entry, false);
+		check("the unparseable drop's tool is honestly absent", "tool" in entry, false);
+		check("the unparseable drop's directory is honestly absent", "directory" in entry, false);
+	});
+
+	// The gate off: the same resolving tick performs zero log I/O and
+	// creates no file.
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		process.env[FENCE_ASK_LOG_ENV] = "";
+		const gateChild = randomUUID();
+		registerLiveChild(gateChild, "log-worker-off", "log dispatch off", 30_000);
+		writeForwardedAsk(scenarioRoot, servingAsk(gateChild, "/opt/log-gate-off", "gate off ask evidence"));
+		await tickScenario(scenarioRoot, async () => true, 40_000);
+		check("the gate-off tick wrote no log file", fs.existsSync(fixturePath), false);
+		check("the gate-off tick still resolves the ask", requestIdsIn(scenarioRoot).length, 0);
+	});
+
+	// The gate-off stale eviction: the probe rides both ticks armed and
+	// never fires, pinning zero gated reads while the eviction still
+	// removes the file and writes no log.
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		process.env[FENCE_ASK_LOG_ENV] = "";
+		const offEvictChild = randomUUID();
+		registerLiveChild(offEvictChild, "log-worker-off-evict", "log dispatch off evict", 30_000);
+		writeForwardedAsk(scenarioRoot, servingAsk(offEvictChild, "/opt/log-gate-off-evict", "gate off eviction evidence"));
+		const probeCalls = [];
+		await tickScenario(scenarioRoot, null, 40_000, 1_000, { probeEvictionRead: (id) => probeCalls.push(id) });
+		check("the gate-off pend tick performed no eviction read", probeCalls.length, 0);
+		await tickScenario(scenarioRoot, null, 41_500, 1_000, { probeEvictionRead: (id) => probeCalls.push(id) });
+		check("the gate-off eviction performed zero gated reads", probeCalls.length, 0);
+		check("the gate-off eviction still removed the file", requestIdsIn(scenarioRoot).length, 0);
+		check("the gate-off eviction wrote no log file", fs.existsSync(fixturePath), false);
+	});
+
+	// The middle role under provisioned env: both serving inserts log
+	// role middle, and a grandchild ask bearing a different token has
+	// that token swept from every entry (the middle-writer pin).
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		const middleToken = randomUUID();
+		const grandchildToken = randomUUID();
+		process.env[CHILD_ASK_ROOT_ENV] = scenarioRoot;
+		process.env[CHILD_ASK_TOKEN_ENV] = middleToken;
+		try {
+			registerLiveChild(grandchildToken, "grandchild-worker", "grandchild dispatch", 30_000);
+			writeForwardedAsk(scenarioRoot, servingAsk(grandchildToken, "/opt/log-proxy", `proxied grandchild ask citing ${grandchildToken}`));
+			await tickScenario(scenarioRoot, async () => true, 40_000);
+			writeForwardedAsk(scenarioRoot, servingAsk(grandchildToken, "/opt/log-proxy", `proxied grandchild dedup citing ${grandchildToken}`));
+			await tickScenario(scenarioRoot, async () => true, 40_100);
+			const lines = readLogLines(fixturePath);
+			const entries = lines.map((line) => JSON.parse(line));
+			check("the provisioned middle logged both resolution hops", entries.length, 2);
+			check("every middle entry stamps role middle", entries.every((parsed) => parsed.role === "middle"), true);
+			check("the middle's ruled hop logged ask-ruled", entries[0].kind, "ask-ruled");
+			check("the middle's dedup hop logged ask-auto", entries[1].kind, "ask-auto");
+			check("the middle's dedup entry names the grandchild's registry agent", entries[1].provenance.agentName, "grandchild-worker");
+			check("the grandchild token never appears in any middle entry", lines.every((line) => !line.includes(grandchildToken)), true);
+			check("the middle's own provisioning token never appears in any entry", lines.every((line) => !line.includes(middleToken)), true);
+			check("the served root path never appears in any middle entry", lines.every((line) => !line.includes(scenarioRoot)), true);
+		} finally {
+			delete process.env[CHILD_ASK_ROOT_ENV];
+			delete process.env[CHILD_ASK_TOKEN_ENV];
+		}
+	});
+} finally {
+	if (typeof savedLogProvisionRoot === "string") process.env[CHILD_ASK_ROOT_ENV] = savedLogProvisionRoot;
+	else delete process.env[CHILD_ASK_ROOT_ENV];
+	if (typeof savedLogProvisionToken === "string") process.env[CHILD_ASK_TOKEN_ENV] = savedLogProvisionToken;
+	else delete process.env[CHILD_ASK_TOKEN_ENV];
+	resetFenceAskState();
+}
+
 resetFenceAskState();
 
 // ---------------------------------------------------------------------
