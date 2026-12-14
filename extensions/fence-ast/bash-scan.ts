@@ -170,10 +170,12 @@
  * (program, list, pipeline, subshell, compound, command, name, arg
  * shapes; comments, redirects of every form including heredoc and
  * here-string, loops, negations, and any unmodeled node refuse) and
- * every command node must classify as a plain recursive rm with
- * absolute, unquoted, /tmp-confined operands (case-sensitive identity,
- * exact --recursive, no assignment prefix, no quoted or escaped or
- * brace-spelled operand; the lexical confinement rule ports verbatim,
+ * every command node must classify as a recursive rm whose operands'
+ * processed argv texts are /tmp-confined (case-sensitive identity,
+ * exact --recursive, no assignment prefix, plain flag tokens only; an
+ * operand may be quoted or escaped, its quote-stripped and
+ * escape-processed text confining under the verbatim lexical rule;
+ * brace-split shapes refuse, their joined text not the runtime argv),
  * trailing slashes and bare tmp and escaping dotdot refuse). One new
  * leniency, deliberate and pinned: grouping and subshell shapes now
  * parse, so a subshell-wrapped confined rm earns the exemption the
@@ -275,17 +277,18 @@ export interface BashScanResult {
 	 * mode-777 permission change", or "danger past the re-parse depth
 	 * bound". A class here does not force an ask: the confined-rm
 	 * exemption (dangerExempt) suppresses the recursive-remove class for
-	 * a command whose every command node is a plain recursive rm with
-	 * /tmp-confined operands. Optional like the other provenance fields
+	 * a command whose every command node is a recursive rm with
+	 * /tmp-confined operand texts. Optional like the other provenance fields
 	 * so suite scan injections stay valid; an absent or empty list
 	 * carries no danger trigger.
 	 */
 	dangerClasses?: string[];
 	/**
 	 * The confined-rm exemption verdict (EXT-52-2): true when every
-	 * command node in the top-level tree classifies as a plain recursive
-	 * rm whose operands are absolute, unquoted, and lexically
-	 * /tmp-confined, and no refusing shape exists (substitution, parse
+	 * command node in the top-level tree classifies as a recursive rm
+	 * whose operands' processed argv texts are absolute and lexically
+	 * /tmp-confined (quoting and escapes admitted; the text confines),
+	 * and no refusing shape exists (substitution, parse
 	 * error, executor, interposition, deferred-execution vector, comment,
 	 * or a redirect of any form, heredoc and here-string included). The
 	 * classification runs inside the parse callback, before the bounded
@@ -1255,10 +1258,11 @@ const EXEMPT_STRUCTURE_NODE_TYPES: ReadonlySet<string> = new Set([
 	"translated_string",
 ]);
 
-/** One danger-view token: the processed argv text plus whether the token is a plain unquoted word (a word node carrying no escape_sequence), the quotedness read the exemption's doctrine requires. */
+/** One danger-view token: the processed argv text plus whether the token is a plain unquoted word (a word node carrying no escape_sequence), the plainness the exemption's name-and-flag rule requires (operands admit quoted tokens through their processed text instead), and the token's own node so the widened operand rule can read the shape the text was joined from. */
 interface DangerToken {
 	text: string;
 	plain: boolean;
+	node: BashSyntaxNode;
 }
 
 /**
@@ -1306,14 +1310,14 @@ function dangerTokensOf(node: BashSyntaxNode): DangerToken[] {
 		if (child.type === "command_name") {
 			for (let j = 0; j < child.childCount; j++) {
 				const nameChild = child.child(j);
-				if (nameChild && ARG_NODE_TYPES.has(nameChild.type)) tokens.push({ text: processedTextOf(nameChild), plain: isPlainWordNode(nameChild) });
+				if (nameChild && ARG_NODE_TYPES.has(nameChild.type)) tokens.push({ text: processedTextOf(nameChild), plain: isPlainWordNode(nameChild), node: nameChild });
 			}
 			previousEnd = null;
 			previousPlain = false;
 			continue;
 		}
 		if (!ARG_NODE_TYPES.has(child.type) && child.type !== "number") continue;
-		const token: DangerToken = { text: processedTextOf(child), plain: isPlainWordNode(child) };
+		const token: DangerToken = { text: processedTextOf(child), plain: isPlainWordNode(child), node: child };
 		if (previousEnd !== null && previousPlain && token.plain && child.type === "word") {
 			const between = node.text.slice(previousEnd - node.startIndex, child.startIndex - node.startIndex);
 			if (between === "\\\n") {
@@ -1435,15 +1439,54 @@ function wordStreamDangerClasses(words: string[]): string[] {
 }
 
 /**
+ * Whether one widened operand token's processed text is the argv bash
+ * hands rm: the premise the quoted-operand widening (EXT-69-1) stands
+ * on. Strings, raw strings, and escaped words resolve text faithfully
+ * (quoting and escapes change no path resolution). A concatenation is
+ * faithful only when no bare-word piece follows the first: unquoted
+ * word adjacency beyond the glued position is bash's brace split
+ * (tree-sitter folds /tmp/{a,b} into one concatenation of plain words),
+ * and a brace-expanded word's joined processed text is not the runtime
+ * argv (one token enters rm as several words), so the joined text
+ * confining proves nothing - the shape refuses. The glued prefix form
+ * (rm -rf"/tmp/x", one plain word at the first position) stays
+ * faithful: bash glues it into one argv, and its joined text fails the
+ * confinement rule on its own. Translated strings and every unmodeled
+ * node type refuse; a translated string's $" marker carries a raw
+ * dollar anyway, which the substitution bias refuses first.
+ */
+function quotedOperandIsArgvFaithful(token: DangerToken): boolean {
+	const node = token.node;
+	if (node.type === "string" || node.type === "raw_string" || node.type === "word") return true;
+	if (node.type === "concatenation") {
+		let sawPiece = false;
+		for (let i = 0; i < node.childCount; i++) {
+			const child = node.child(i);
+			if (!child || !ARG_NODE_TYPES.has(child.type)) continue;
+			if (sawPiece && isPlainWordNode(child)) return false;
+			sawPiece = true;
+		}
+		return true;
+	}
+	return false;
+}
+
+/**
  * The confined-rm classification of one command node, the ported
- * segment rule: the name must be the exact case-sensitive unquoted
- * "rm" (RM refuses; the danger read is case-insensitive and fires, so
- * the verdict still asks), no assignment prefix may ride the node, the
- * flag tokens (plain words only; a quoted or escaped flag refuses the
- * way a quoted operand did) carry recursion under the exact
- * --recursive or the /r/i cluster rule, and after -- every token is an
- * operand: plain, and lexically /tmp-confined under the verbatim
- * operand rule below.
+ * segment rule with the quoted-operand widening (EXT-69-1): the name
+ * must be the exact case-sensitive unquoted "rm" (RM refuses; the
+ * danger read is case-insensitive and fires, so the verdict still
+ * asks), no assignment prefix may ride the node, the flag tokens stay
+ * plain-only (a quoted or escaped dash token is not a flag; it lands
+ * in the operand bucket, where its text fails the confinement rule)
+ * and carry recursion under the exact --recursive or the /r/i cluster
+ * rule, and every other token is an operand: its processed
+ * argv text - the quote-stripped, escape-processed text bash hands rm,
+ * the same read the danger pass trusts - must be lexically
+ * /tmp-confined under the verbatim operand rule below, with the
+ * widened admission (string, raw_string, escaped word, concatenation)
+ * gated by the argv-fidelity check above so a token whose processed
+ * text is not the runtime argv (the brace-split class) refuses.
  */
 function classifyConfinedRmCommand(node: BashSyntaxNode, tokens: DangerToken[]): boolean {
 	const name = tokens[0];
@@ -1462,7 +1505,7 @@ function classifyConfinedRmCommand(node: BashSyntaxNode, tokens: DangerToken[]):
 			else if (!token.text.startsWith("--") && /r/i.test(token.text)) recursive = true;
 			continue;
 		}
-		if (!token.plain) return false;
+		if (!token.plain && !quotedOperandIsArgvFaithful(token)) return false;
 		operands.push(token.text);
 	}
 	return recursive && operands.length > 0 && operands.every(isConfinedTmpOperand);
