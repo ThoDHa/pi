@@ -1632,7 +1632,11 @@ export type { BashScanResult };
  * is the consumer contract: substitution is expansion-node presence
  * the EXT-40 bounded classification cannot clear (one position-blind
  * traversal; a proven-bounded command substitution does not floor and
- * surfaces in boundedSubstitutions with its inner operands), operands are
+ * surfaces in boundedSubstitutions with its inner operands; the
+ * EXT-68 safe class, an expansion whose sole variable-bearing child is
+ * a special_variable_name spelling an integer-valued special parameter
+ * - $?, ${?}, $$, $#, $! - records nothing, so the exit-status capture
+ * idiom passes), operands are
  * argument pieces, executor payload words (the child shell's own word
  * split of a quoted payload at an executor shape), whole
  * file_redirect destinations, assignment and declaration values,
@@ -1831,7 +1835,9 @@ function bashDangerClassSuffix(scan: BashScanResult): string {
  * cwd asks fail-closed; an AST walk whose tree carries an expansion the
  * bounded classification cannot prove result-bounded asks (the EXT-40
  * allowance: a proven-bounded command substitution does not ask, and
- * each site's inner operands gate through the verdict core first); an ERROR-bearing parse
+ * each site's inner operands gate through the verdict core first; the
+ * EXT-68 integer-special expansions never flag, so the exit-status
+ * capture idiom passes); an ERROR-bearing parse
  * asks (the bail class is parse health); parser unavailability (a
  * load failure, a digest mismatch, or an expired init budget) asks
  * through the boundary below, never a silent allow; a cd/pushd naming

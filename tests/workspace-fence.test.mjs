@@ -67,7 +67,8 @@
  * tree-sitter AST by PISCOPE-2-2) is exercised the same way:
  * scanBashCommand pins the AST extraction (substitution is the
  * presence of expansion nodes the bounded classification cannot
- * clear, with the single-quote narrowing and
+ * clear, with the EXT-68 integer-special safe class recording
+ * nothing, the single-quote narrowing and
  * escape-literal semantics; operands extract from word/string pieces,
  * redirect targets, and assignment RHS; quoted prose splits into
  * pieces; executor shapes are position-independent token-stream
@@ -1916,6 +1917,67 @@ try {
 		"ask",
 	);
 
+	// EXT-68: the safe expansion class. The integer-valued special
+	// parameters (?, $, #, !) carry integers bash derives from shell
+	// state alone, so both spellings pass in every posture, and the
+	// exit-status capture is the fleet's standard exit-gating idiom.
+	// Red-first battery observed at base 43ce20b: every pin in the pass
+	// block below asked at base (the position-blind traversal flagged
+	// the special_variable_name node exactly as it flags $USER), and
+	// every pin in the refusal block passed at base and stays green.
+	check("the bare exit-status expansion passes", (await bashGate({ input: { command: "echo $?" } })).action, "pass");
+	check("the quoted exit-status capture passes", (await bashGate({ input: { command: 'echo "test exit: $?"' } })).action, "pass");
+	check(
+		"the filed incident command passes end to end headless",
+		(await bashGate({ input: { command: 'make test 2>&1 | tail -8; echo "test exit: $?"' }, hasUI: false })).action,
+		"pass",
+	);
+	check("the exit-status assignment value passes", (await bashGate({ input: { command: "x=$?" } })).action, "pass");
+	check("the brace exit-status spelling passes", (await bashGate({ input: { command: "echo ${?}" } })).action, "pass");
+	check("the shell-pid special passes", (await bashGate({ input: { command: "echo $$" } })).action, "pass");
+	check("the argument-count special passes", (await bashGate({ input: { command: "echo $#" } })).action, "pass");
+	check("the last-background-pid special passes", (await bashGate({ input: { command: "echo $!" } })).action, "pass");
+	check("an exit-status test guard passes (position independence)", (await bashGate({ input: { command: "test $? -eq 0" } })).action, "pass");
+	check("an exit-status if guard passes (position independence)", (await bashGate({ input: { command: "if test $? -eq 0; then echo ok; fi" } })).action, "pass");
+	// EXT-68 refusal matrix: the safe class narrows only its own
+	// members; every user-data-bearing expansion floors exactly as
+	// before, and a literal out-of-scope piece beside a safe expansion
+	// still gates. These pins are green at base and stay green: they
+	// are the over-widening guard, and adding any non-integer name to
+	// the safe set turns one red.
+	check("command substitution carrying a danger shape still asks", (await bashGate({ input: { command: 'echo "$(rm -rf inside)"' } })).action, "ask");
+	check("an unbounded backtick still asks", (await bashGate({ input: { command: "echo `cat inside/file.txt`" } })).action, "ask");
+	check("an exit-status capture inside an executor payload still asks (the raw-dollar bias)", (await bashGate({ input: { command: "bash -c 'echo exit: $?'" } })).action, "ask");
+	check("a quoted positional parameter still asks", (await bashGate({ input: { command: 'cat "$1"' } })).action, "ask");
+	check("the positional-list special still asks", (await bashGate({ input: { command: 'echo "$@"' } })).action, "ask");
+	check("the shell-flags special still asks", (await bashGate({ input: { command: "echo $-" } })).action, "ask");
+	check("an array value still asks", (await bashGate({ input: { command: 'echo "${arr[0]}"' } })).action, "ask");
+	check("a variable inside arithmetic still asks", (await bashGate({ input: { command: "x=$((w+1))" } })).action, "ask");
+	check("a nested substitution inside arithmetic still asks", (await bashGate({ input: { command: "y=$(( $(echo 1) + 2 ))" } })).action, "ask");
+	check("an out-of-scope operand beside a safe expansion still asks", (await bashGate({ input: { command: "echo $?; cat /etc/passwd" } })).action, "ask");
+	check("a literal path fragment sharing a word with a safe expansion still asks", (await bashGate({ input: { command: 'cat "/etc$?"' } })).action, "ask");
+
+	// EXT-68 fix round: the operator-free boundary. The safe class is
+	// the plain spellings only; a brace form carrying a grammar
+	// operator (the indirect bang, the length hash) floors to the
+	// substitution ask, because the indirect class reads user data
+	// through the bang (${!#} is the last-argument idiom) and the
+	// length class stays the plan's deferred candidate (D4). Red-first
+	// battery observed at base 8028176: the ${!?}, ${!$}, ${#?}, and
+	// ${#$} pins passed silently at base (the operator-blind predicate
+	// cleared their in-set named child) and turn ask with the
+	// tightening; the ${!#}, ${#!}, and ${##} parses yield no named
+	// child, and the dollar-star parses an out-of-set member, so their
+	// ask pins are green guards at base and after.
+	check("an indirect operand expansion still asks (the brace-bang-hash)", (await bashGate({ input: { command: 'cat "${!#}/notes"' } })).action, "ask");
+	check("an indirect exit-status spelling still asks (the brace-bang-question)", (await bashGate({ input: { command: "echo ${!?}" } })).action, "ask");
+	check("an indirect shell-pid spelling still asks (the brace-bang-dollar)", (await bashGate({ input: { command: "echo ${!$}" } })).action, "ask");
+	check("an exit-status length spelling still asks (the hash operator)", (await bashGate({ input: { command: "echo ${#?}" } })).action, "ask");
+	check("a shell-pid length spelling still asks (the hash operator)", (await bashGate({ input: { command: "echo ${#$}" } })).action, "ask");
+	check("a last-background-pid length spelling still asks (the hash operator)", (await bashGate({ input: { command: "echo ${#!}" } })).action, "ask");
+	check("an argument-count length spelling still asks (the hash operator)", (await bashGate({ input: { command: "echo ${##}" } })).action, "ask");
+	check("the positional-list special still asks (the quoted dollar-star)", (await bashGate({ input: { command: 'echo "$*"' } })).action, "ask");
+
 	// EXT-40: result-bounded command substitution. A substitution passes
 	// silently when its inner command gates clean through the existing
 	// machinery (every operand in-scope, no nested substitution, no
@@ -2443,6 +2505,66 @@ try {
 		true,
 	);
 	check("scan treats an escaped dollar as literal", (await scan("cat \\$HOME/notes")).substitution, false);
+	// EXT-68 scan-level: the safe expansion class records nothing, both
+	// spellings, every posture; the excluded members keep flagging; and
+	// extraction opens beside a safe expansion, so the literal pieces
+	// around one still gate. Red-first battery observed at base
+	// 43ce20b: the clearing pins and the two operand pins failed at
+	// base (substitution flagged, operands empty under the floor), the
+	// excluded-member pins passed at base and stay green.
+	const safeExitScan = await scan('echo "test exit: $?"');
+	check(
+		"scan clears the quoted exit-status capture",
+		JSON.stringify([safeExitScan.substitution, safeExitScan.substitutionKinds ?? [], safeExitScan.operands]),
+		JSON.stringify([false, [], []]),
+	);
+	const braceExitScan = await scan("echo ${?}");
+	check(
+		"scan clears the brace exit-status spelling",
+		JSON.stringify([braceExitScan.substitution, braceExitScan.substitutionKinds ?? []]),
+		JSON.stringify([false, []]),
+	);
+	const assignExitScan = await scan("x=$?");
+	check(
+		"scan clears the exit-status assignment value",
+		JSON.stringify([assignExitScan.substitution, assignExitScan.substitutionKinds ?? [], assignExitScan.operands]),
+		JSON.stringify([false, [], []]),
+	);
+	check("scan clears the shell-pid special", (await scan("echo $$")).substitution, false);
+	check("scan clears the argument-count special", (await scan("echo $#")).substitution, false);
+	check("scan clears the last-background-pid special", (await scan("echo $!")).substitution, false);
+	check("scan keeps the shell-flags special biased ($-)", (await scan("echo $-")).substitution, true);
+	check("scan keeps the positional-list special biased ($@)", (await scan('echo "$@"')).substitution, true);
+	check("scan keeps the positional biased ($1)", (await scan('cat "$1"')).substitution, true);
+	check("scan keeps the array value biased", (await scan('echo "${arr[0]}"')).substitution, true);
+	check("scan keeps a variable inside arithmetic biased", (await scan("x=$((w+1))")).substitution, true);
+	check("scan keeps a nested substitution inside arithmetic biased", (await scan("y=$(( $(echo 1) + 2 ))")).substitution, true);
+	check(
+		"scan extracts an out-of-scope operand beside a safe expansion",
+		JSON.stringify((await scan("echo $?; cat /etc/passwd")).operands),
+		JSON.stringify(["/etc/passwd"]),
+	);
+	check(
+		"scan gates a literal path fragment sharing a word with a safe expansion",
+		JSON.stringify((await scan('cat "/etc$?"')).operands),
+		JSON.stringify(["/etc$?"]),
+	);
+	// EXT-68 fix round, scan level: the operator-free boundary floors
+	// every operator-carrying brace form whatever its parameter
+	// spells, and the dollar-star keeps biasing. Red-first battery
+	// observed at base 8028176: the ${!?}, ${!$}, ${#?}, and ${#$}
+	// pins cleared at base (substitution false) and floor with the
+	// tightening; the ${!#}, ${#!}, and ${##} parses carry no named
+	// child, and the dollar-star parses an out-of-set member, so those
+	// pins are green guards at base and after.
+	check("scan keeps an indirect operand expansion biased (${!#})", (await scan('cat "${!#}/notes"')).substitution, true);
+	check("scan keeps an indirect exit-status spelling biased (${!?})", (await scan("echo ${!?}")).substitution, true);
+	check("scan keeps an indirect shell-pid spelling biased (${!$})", (await scan("echo ${!$}")).substitution, true);
+	check("scan keeps an exit-status length spelling biased (${#?})", (await scan("echo ${#?}")).substitution, true);
+	check("scan keeps a shell-pid length spelling biased (${#$})", (await scan("echo ${#$}")).substitution, true);
+	check("scan keeps a last-background-pid length spelling biased (${#!})", (await scan("echo ${#!}")).substitution, true);
+	check("scan keeps an argument-count length spelling biased (${##})", (await scan("echo ${##}")).substitution, true);
+	check("scan keeps the positional-list special biased ($*)", (await scan('echo "$*"')).substitution, true);
 	// SEMANTIC FLIP (PISCOPE-2-2, sanctioned Blocks Q3): a quoted
 	// parenthesis is literal string data under the grammar, so the bail
 	// pin re-derives to the ERROR-only class.
@@ -3340,6 +3462,60 @@ try {
 		"ask",
 	);
 
+	// EXT-68: the benign valueless-flag grammar. The GNU grep valueless
+	// surface (a short cluster over the benign letters, the exact long
+	// spellings) extracts nothing and keeps positional accounting, so
+	// the flagged-grep idiom stops collapsing the pattern into a path
+	// operand. Red-first battery observed at base 43ce20b: the pass-side
+	// pins below failed at base (the -n collapse extracted the pattern
+	// operand), the refusal pins passed at base and stay green.
+	check(
+		"a grep -n pattern extracts no operands (the flagged-grep idiom closes)",
+		JSON.stringify((await scan("grep -n '/^cmd_set\\(\\)/' inside/file.txt")).operands),
+		JSON.stringify(["inside/file.txt"]),
+	);
+	check(
+		"the filed grep incident shape passes through the gate",
+		(await bashGate({ input: { command: "grep -n '/^cmd_set\\(\\)/' inside/file.txt" } })).action,
+		"pass",
+	);
+	check(
+		"a glued benign grep cluster passes (the -in spelling)",
+		(await bashGate({ input: { command: "grep -in '/^cmd_set\\(\\)/' inside/file.txt" } })).action,
+		"pass",
+	);
+	check(
+		"a long benign grep flag passes (the exact --line-number spelling)",
+		(await bashGate({ input: { command: "grep --line-number '/^cmd_set\\(\\)/' inside/file.txt" } })).action,
+		"pass",
+	);
+	check(
+		"a benign cluster keeps the file positional extracting (the pattern exemption stops at the pattern)",
+		JSON.stringify((await scan("grep -Hn '/x/pattern' '/y/real-file.txt'")).operands),
+		JSON.stringify(["/y/real-file.txt"]),
+	);
+	// EXT-68 refusal side: value-carrying and unlisted spellings keep
+	// the collapse (a value the table does not model can be a file the
+	// tool opens, and positional roles shift under unmodeled flag
+	// accounting), the awk interpreter-code disproof keeps its refusal,
+	// and an rg-only spelling degrades to the collapse (the fail-closed
+	// drift property the table carries for rg).
+	check(
+		"an unlisted grep value flag still collapses (the -m spelling)",
+		(await bashGate({ input: { command: "grep -m 3 '/x/pattern' inside/file.txt" } })).action,
+		"ask",
+	);
+	check(
+		"awk stays unmodeled on a path-like script operand (the interpreter-code disproof)",
+		(await bashGate({ input: { command: "awk '/^cmd_set\\(\\)/ { print }' inside/file.txt" } })).action,
+		"ask",
+	);
+	check(
+		"an rg-only flag spelling keeps collapsing (the fail-closed drift)",
+		(await bashGate({ input: { command: "rg --json '/x/pattern' inside/file.txt" } })).action,
+		"ask",
+	);
+
 	// the cut and tr closures: cut spec values and tr set arguments are
 	// character specs the tool consumes and never opens, while cut file
 	// positionals keep extracting (cut opens them)
@@ -3734,6 +3910,30 @@ try {
 	check(
 		"a here-string-fed confined-rm body asks (every redirect form refuses the exemption)",
 		(await realBashGate({ input: { command: "bash <<< 'rm -rf /tmp/pg-ext52/x'" } })).action,
+		"ask",
+	);
+	// EXT-68: the safe expansion class does not cross the confined-rm
+	// raw-dollar bar. The classifier refuses on the raw substitution
+	// characters over the whole command text before it consults the
+	// substitution flag, and every node the safe class exempts carries
+	// a literal dollar, so a dollar-carrying rm shape keeps refusing
+	// the exemption and asking (the asking branch may compose through
+	// the danger pass instead of the substitution floor after this
+	// task; the outcome pin is the stable contract). Green at base and
+	// after; the dangerExempt scan pin is the over-widening guard.
+	check(
+		"a dollar-carrying confined-rm shape still asks (the raw-dollar bar refuses the exemption beyond the safe class)",
+		(await realBashGate({ input: { command: 'rm -rf "/tmp/a$?"' } })).action,
+		"ask",
+	);
+	check(
+		"scan keeps a dollar-carrying rm unexempt after the safe class lands",
+		(await scan('rm -rf "/tmp/a$?"')).dangerExempt,
+		false,
+	);
+	check(
+		"a dollar-carrying heredoc body feeding a shell consumer still asks (the seam raw-dollar backstop is lexical)",
+		(await realBashGate({ input: { command: "bash << 'EOF'\necho exit: $?\nEOF" } })).action,
 		"ask",
 	);
 
