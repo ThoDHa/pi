@@ -75,8 +75,6 @@ import * as path from "node:path";
 import { randomUUID } from "node:crypto";
 import {
 	ASK_FILE_SUFFIX,
-	CHILD_ASK_ROOT_ENV,
-	CHILD_ASK_TOKEN_ENV,
 	MAX_REASON_LENGTH,
 	POLL_INTERVAL_MS,
 	askFileName,
@@ -85,13 +83,18 @@ import {
 	decisionMatchesRequest,
 	forwardingRequestsDir,
 	forwardingResponsesDir,
-	isValidForwardingRoot,
 	parseForwardedAsk,
 	parseForwardedDecision,
 	serializeForwardedAsk,
 	serializeForwardedDecision,
 } from "./ask-wire.ts";
 import type { DecisionVia, ForwardedAsk, ForwardedDecision } from "./ask-wire.ts";
+
+// The validated provisioning reader lives in ask-wire.ts beside the
+// env keys it reads; this re-export keeps the existing importers on
+// their ask-channel import path while ask-log.ts consumes ask-wire
+// directly, so no ask-log-to-ask-channel module edge exists.
+export { childProvisioningFromEnv } from "./ask-wire.ts";
 import {
 	ASK_HOST_STALE_MS,
 	admitChildAsk,
@@ -213,17 +216,6 @@ export function deleteDecisionFile(root: string, requestId: string): void {
 	} catch {
 		// The child may have consumed and removed it already.
 	}
-}
-
-/** The child provisioning the spawn env carries, validated, or null. */
-export function childProvisioningFromEnv(
-	env: NodeJS.ProcessEnv = process.env,
-): { root: string; token: string } | null {
-	const root = env[CHILD_ASK_ROOT_ENV];
-	const token = env[CHILD_ASK_TOKEN_ENV];
-	if (typeof root !== "string" || !isValidForwardingRoot(root)) return null;
-	if (typeof token !== "string" || token.length === 0) return null;
-	return { root, token };
 }
 
 /** One child-side forward flow's resolution. */
