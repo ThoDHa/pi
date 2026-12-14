@@ -3795,6 +3795,114 @@ try {
 		true,
 	);
 
+	// EXT-69-1: the widened operand rule's dangerExempt classification
+	// pins (the scan surface; the census array carries the decider-action
+	// pins). A quoted or escaped operand classifies exempt exactly when
+	// its processed argv text confines; every doctrine-owned quoted
+	// refusal keeps the classification false. The dollar-bearing quoted
+	// shape keeps its guard pair above (the raw bias refuses before the
+	// operand rule is consulted).
+	check(
+		"scan marks a double-quoted single-token confined operand exempt",
+		(await scan('rm -rf "/tmp/ext69-q/a"')).dangerExempt,
+		true,
+	);
+	check(
+		"scan marks a single-quoted confined operand exempt",
+		(await scan("rm -rf '/tmp/ext69-q/a'")).dangerExempt,
+		true,
+	);
+	check(
+		"scan marks an escaped-space word operand exempt",
+		(await scan("rm -rf /tmp/ext69-q/a\\ b")).dangerExempt,
+		true,
+	);
+	check(
+		"scan marks a multi-operand quoted list exempt",
+		(await scan(`rm -rf "/tmp/ext69-q/a" '/tmp/ext69-q/b'`)).dangerExempt,
+		true,
+	);
+	check(
+		"scan marks a quoted confined operand after the -- separator exempt",
+		(await scan(`rm -rf -- "/tmp/ext69-q/a"`)).dangerExempt,
+		true,
+	);
+	check(
+		"scan refuses a quoted trailing slash",
+		(await scan(`rm -rf "/tmp/ext69-q/link/"`)).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses a quoted dotdot escape",
+		(await scan(`rm -rf "/tmp/ext69-q/x/../.."`)).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses a quoted non-tmp absolute operand",
+		(await scan(`rm -rf "/etc/ext69-q/x"`)).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses a quoted relative operand",
+		(await scan("rm -rf './ext69-rel'")).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses a quoted flag (the plain-only flag rule)",
+		(await scan(`rm "-rf" /tmp/ext69-q/a`)).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses the glued flag-plus-quote shape (one concatenation token failing the absolute test)",
+		(await scan(`rm -rf"/tmp/x"`)).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses a brace-split concatenation operand (its joined text is not the runtime argv)",
+		(await scan("rm -rf /tmp/{a,b}")).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses a quoted non-confined operand after the -- separator",
+		(await scan(`rm -rf -- "/etc/ext69-q/x"`)).dangerExempt,
+		false,
+	);
+	// The fix-round pins (the review deposits 03-review.md Findings 1-3,
+	// the manager disposition): the number-glued concatenation carries a
+	// child whose bytes the processed-text join drops, so the operand
+	// rule refuses the token structurally and the operand evidence names
+	// the argv bash hands rm (777/tmp/x, a relative path); the
+	// escape-bearing brace split parses into separately confinement-
+	// checked pieces (piece-level confinement refuses the relative
+	// piece, no plain-piece claim), and the string-first glued shapes
+	// stay refused as the fail-closed residual (the CR-between-pieces
+	// precedent).
+	check(
+		"scan refuses a number-glued concatenation operand (child bytes the join drops make the token unfaithful)",
+		(await scan(`rm -rf 777"/tmp/x"`)).dangerExempt,
+		false,
+	);
+	check(
+		"scan extracts the number-glued operand as the argv bash hands rm (the number bytes visible)",
+		JSON.stringify((await scan(`rm -rf 777"/tmp/x"`)).operands),
+		JSON.stringify(["777/tmp/x"]),
+	);
+	check(
+		"scan refuses an escape-bearing brace-split operand (piece-level confinement checks each split piece)",
+		(await scan(`rm -rf /tmp/p{\\a\\/b\\/c,\\/\\.\\.\\/\\.\\.\\/\\.\\.\\/etc}`)).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses the string-first glued shape (a plain word after a quoted piece; the fail-closed residual)",
+		(await scan(`rm -rf "/tmp/x"z`)).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses the raw-string-glued shape (a plain word after the quoted middle piece; the fail-closed residual)",
+		(await scan(`rm -rf /tm'p/x'y`)).dangerExempt,
+		false,
+	);
+
 	// red-first danger matrix over the AST (real-scope roots: confined
 	// operands resolve inside the real tmpdir the exemption names)
 	const realBashGate = (overrides = {}) =>
@@ -4058,6 +4166,21 @@ try {
 		checkContains("the composed headless evidence names the scope evidence", composedHeadless.askEvidence ?? "", "/etc/ext52-probe");
 	}
 
+	// EXT-69-1: the composed ask survives the quoted operand. A quoted
+	// out-of-scope operand still asks with the class-then-scope evidence
+	// and the escaping candidate preserved, asserted by presence (the
+	// class names and the candidate appear in the evidence, not an exact
+	// string, so EXT-69-2's command-text addition to the same evidence
+	// cannot red this pin).
+	{
+		const quotedAsk = await realBashGate({ input: { command: `rm -rf "/etc/ext69-q/probe"` } });
+		check("the composed ask for a quoted out-of-scope operand still asks", quotedAsk.action, "ask");
+		const quotedHeadless = await realBashGate({ input: { command: `rm -rf "/etc/ext69-q/probe"` }, hasUI: false });
+		check("the quoted-operand ask preserves the escaping candidate", quotedHeadless.grantCandidate, "/etc/ext69-q/probe");
+		checkContains("the quoted-operand ask evidence names the danger class", quotedHeadless.askEvidence ?? "", "a recursive remove");
+		checkContains("the quoted-operand ask evidence names the escaping candidate", quotedHeadless.askEvidence ?? "", "/etc/ext69-q/probe");
+	}
+
 	// headless class split: the recursive-remove class with a candidate
 	// forwards (the decision carries candidate plus evidence so the
 	// factory branch reaches the channel and applies on approval); the
@@ -4109,7 +4232,11 @@ try {
 	// the port. The retiring suite carried the pure-function verdicts;
 	// these pins are the consolidated contract, red against the unfixed
 	// behavior and green only when the danger branch, the exemption
-	// port, and the retirement all land.
+	// port, and the retirement all land. The EXT-69-1 widened-operand
+	// pins join this same array as decider-action pins (the array is
+	// decider-level end to end; the dangerExempt classification pins
+	// live in the scan() section), and the count check reads the array
+	// length, so the accounting cannot drift from the pin placement.
 	const dangerCases = [
 		// --- basic grants (exempt to pass) ---------------------------------
 		["basic confined rm", "rm -rf /tmp/pg-rem/x", "pass"],
@@ -4202,8 +4329,42 @@ try {
 		["uppercase name", "RM -rf /tmp/a", "ask"],
 		["case-mismatched long flag", "rm --RECURSIVE /tmp/a", "ask"],
 		["long flag with value", "rm --recursive=always /tmp/a", "ask"],
-		["quoted operands", 'rm -rf "/tmp/a /tmp/b"', "ask"],
+		// FLIP (the EXT-69-1 quoted-operand widening): the single quoted
+		// token names a lexically confined path - its processed argv text
+		// (quote-stripped) is /tmp/a /tmp/b, confining exactly as the
+		// unquoted twin's operand list does - so the widened operand rule
+		// passes it and the pin flips ask to pass (Decision Log D1; the
+		// only pinned corpus expectation to flip).
+		["quoted operands", 'rm -rf "/tmp/a /tmp/b"', "pass"],
+		// The glued verdict stays a refusal, rationale re-recorded (the
+		// EXT-69-1 concatenation mechanics): the grammar parses the glued
+		// argument as one concatenation node whose joined processed text
+		// (-rf/tmp/x) is both the scan token and bash's single runtime
+		// argv - no scan-versus-runtime divergence exists for the shape -
+		// and the joined token fails the absolute test, refusing through
+		// the operand rule (not-absolute, no longer not-plain).
 		["flag glued to quoted operand", 'rm -rf"/tmp/x"', "ask"],
+		// --- EXT-69-1: the widened operand rule's decider-action pins ----
+		// Pass matrix over the widened shapes: each operand's processed
+		// argv text confines whatever the token's quoting.
+		["double-quoted single-token operand", 'rm -rf "/tmp/ext69-q/a"', "pass"],
+		["single-quoted single-token operand", "rm -rf '/tmp/ext69-q/a'", "pass"],
+		["escaped-space word operand", "rm -rf /tmp/ext69-q/a\\ b", "pass"],
+		["multi-operand quoted list", 'rm -rf "/tmp/ext69-q/a" "/tmp/ext69-q/b"', "pass"],
+		["quoted confined operand after the -- separator", 'rm -rf -- "/tmp/ext69-q/a"', "pass"],
+		// Refusal matrix over the doctrine-owned quoted classes: each
+		// operand's processed text fails isConfinedTmpOperand unchanged.
+		["quoted trailing slash", 'rm -rf "/tmp/ext69-q/link/"', "ask"],
+		["quoted dotdot escape", 'rm -rf "/tmp/ext69-q/x/../.."', "ask"],
+		["quoted non-tmp absolute operand", 'rm -rf "/etc/ext69-q/x"', "ask"],
+		["quoted relative operand", "rm -rf './ext69-rel'", "ask"],
+		["quoted flag", 'rm "-rf" /tmp/ext69-q/a', "ask"],
+		["quoted non-confined operand after the -- separator", 'rm -rf -- "/etc/ext69-q/x"', "ask"],
+		// The number-glued concatenation (777"/tmp/x") carries a child
+		// whose bytes the processed-text join drops, so the operand rule
+		// refuses the token structurally and the gate asks; the operand
+		// evidence names the argv bash hands rm (777/tmp/x, relative).
+		["number-glued quoted operand", 'rm -rf 777"/tmp/x"', "ask"],
 		["redirect", "rm -rf /tmp/a > /etc/passwd", "ask"],
 		["stderr redirect", "rm -rf /tmp/a 2>&1", "ask"],
 		// FLIP (the subshell leniency, the one new exemption grant): the
@@ -4226,7 +4387,7 @@ try {
 		["ls is not gated", "ls /tmp", "pass"],
 		["cat is not gated", "cat /tmp/pg-rem/file", "pass"],
 	];
-	check("the ported corpus accounts for all 89 cases", dangerCases.length, 89);
+	check("the ported corpus accounts for all 89 cases plus the EXT-69-1 pins", dangerCases.length, 101);
 	for (const [label, command, expected] of dangerCases) {
 		check(`corpus: ${label}`, (await realBashGate({ input: { command } })).action, expected);
 	}
