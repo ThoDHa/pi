@@ -218,7 +218,10 @@ export function stopForwardingServer(options?: { removeRoot?: boolean }): void {
  * proxy each unresolved ask up through the ordinary child-ask channel
  * under this process's own spawn token, with the asking grandchild's
  * registry identity and evidence composed into the reason field
- * (display content; the top's provenance names the middle). Grant
+ * (display content; the top's provenance names the middle), the
+ * dispatch label and directory members escaped at the join so no raw
+ * control byte crosses the hop (defense-in-depth over the mint-point
+ * escape in formatTaskPreview, idempotent over already-escaped text). Grant
  * resolves true, a user-class denial (the user's word, or the
  * remembered form of one) resolves false and records deny memory one
  * level down as before, and a cap denial resolves the structured
@@ -242,10 +245,11 @@ export function childProxyHandler(options?: {
 	const pollMs = options?.pollMs ?? POLL_INTERVAL_MS;
 	const pause = options?.sleep;
 	return async (ask, provenance) => {
-		const composedReason = `forwarded nested ask from child ${provenance.agentName} (${provenance.dispatchLabel}) for ${escapeControlBytesForDisplay(provenance.directory)}: ${ask.reason}`.slice(
-			0,
-			MAX_REASON_LENGTH,
-		);
+		const composedReason =
+			`forwarded nested ask from child ${provenance.agentName} (${escapeControlBytesForDisplay(provenance.dispatchLabel)}) for ${escapeControlBytesForDisplay(provenance.directory)}: ${ask.reason}`.slice(
+				0,
+				MAX_REASON_LENGTH,
+			);
 		const outcome = await forwardOutOfScopeAsk({
 			root: provisioning.root,
 			childToken: provisioning.token,

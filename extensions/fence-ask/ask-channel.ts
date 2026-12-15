@@ -818,10 +818,16 @@ export function composeForwardedAskReason(candidate: string, askEvidence: string
  * provenance comes from the caller's registry-bound lookup, never from
  * the wire fields; the ask's own evidence rides the body, and a body
  * composed by composeForwardedAskReason carries the command text as
- * its final labeled field. Mirrors the fence's interactive title
+ * its final labeled field. The registry directory and dispatch label
+ * members escape through the display helper at this surface
+ * (defense-in-depth over the mint-point escape in formatTaskPreview,
+ * idempotent over already-escaped text; the label is model-derived, the
+ * one-line preview of the dispatch task, while agentName stays verbatim
+ * as config-minted). Mirrors the fence's interactive title
  * shape, ending in the Allow? question.
  */
 export function askPromptTitle(ask: ForwardedAsk, provenance: AskPromptProvenance): string {
 	const safeDirectory = escapeControlBytesForDisplay(provenance.directory);
-	return `⚠️ ${ask.toolName} outside the allowed scope, requested by child session ${provenance.agentName} (${provenance.dispatchLabel}):\n\n  ${safeDirectory}\n\n${ask.reason}\n\nAllow?`;
+	const safeDispatchLabel = escapeControlBytesForDisplay(provenance.dispatchLabel);
+	return `⚠️ ${ask.toolName} outside the allowed scope, requested by child session ${provenance.agentName} (${safeDispatchLabel}):\n\n  ${safeDirectory}\n\n${ask.reason}\n\nAllow?`;
 }

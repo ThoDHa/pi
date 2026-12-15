@@ -1980,6 +1980,38 @@ const ext73PlainTitle = askPromptTitle(
 );
 checkContains("the prompt title renders a printable directory verbatim", ext73PlainTitle, "/opt/ext73-printable-dir");
 
+// PI-1: the registry dispatch label member escapes at the title join
+// beside the directory (defense-in-depth over the mint-point escape in
+// formatTaskPreview, idempotent over already-escaped text), so a
+// model-authored control byte in the dispatch task's one-line label
+// cannot spoof the ruling title; a printable label renders
+// byte-identically to the pre-change render.
+const pi1ControlLabelTitle = askPromptTitle(
+	createForwardedAsk({ ...askFields, requestId: randomUUID(), reason: "printable reason" }),
+	{ requestId: randomUUID(), childToken: randomUUID(), agentName: "worker-registry", dispatchLabel: "dispatch\rlabel\x1b[31m", directory: "/opt/pi1-plain-dir" },
+);
+check("a raw CR byte never reaches the prompt title through the dispatch label", pi1ControlLabelTitle.includes("\r"), false);
+check("a raw ESC byte never reaches the prompt title through the dispatch label", pi1ControlLabelTitle.includes("\x1b"), false);
+checkContains("the title renders the dispatch label's CR caret spelling", pi1ControlLabelTitle, "dispatch^Mlabel");
+checkContains("the title renders the dispatch label's ESC caret spelling", pi1ControlLabelTitle, "label^[[31m");
+checkContains("the title still asks for the ruling with a control-bearing dispatch label", pi1ControlLabelTitle, "Allow?");
+check(
+	"the title renders a printable dispatch label byte-identically",
+	askPromptTitle(
+		createForwardedAsk({ ...askFields, requestId: randomUUID(), reason: "printable reason" }),
+		{ requestId: randomUUID(), childToken: randomUUID(), agentName: "worker-registry", dispatchLabel: "registry label", directory: "/opt/pi1-plain-dir" },
+	),
+	`⚠️ ${askFields.toolName} outside the allowed scope, requested by child session worker-registry (registry label):\n\n  /opt/pi1-plain-dir\n\nprintable reason\n\nAllow?`,
+);
+check(
+	"a dispatch label already carrying caret spellings renders byte-identically (no double escape)",
+	askPromptTitle(
+		createForwardedAsk({ ...askFields, requestId: randomUUID(), reason: "printable reason" }),
+		{ requestId: randomUUID(), childToken: randomUUID(), agentName: "worker-registry", dispatchLabel: "dispatch^Mlabel^[[31m", directory: "/opt/pi1-plain-dir" },
+	),
+	`⚠️ ${askFields.toolName} outside the allowed scope, requested by child session worker-registry (dispatch^Mlabel^[[31m):\n\n  /opt/pi1-plain-dir\n\nprintable reason\n\nAllow?`,
+);
+
 // The askBash scope-title surface escapes the command text with the
 // same helper where the askBash lambda feeds it in as the verdict path,
 // so no askBash branch's title renders a raw CR or ESC byte.
@@ -2327,8 +2359,13 @@ resetFenceAskState();
 // EXT-73: the proxy compose escapes the provenance directory member at
 // the composition join. The grandchild-composed reason tail arrives
 // control-safe and rides verbatim (no double escape, the induction
-// over hops), the parent-minted identity fields stay verbatim (the D2
-// exclusion), and the composed reason stays within the wire bound.
+// over hops), and the composed reason stays within the wire bound.
+// Provenance correction (PI-1, per the EXT-73 memo's Section B): the
+// identity fields are not both parent-minted; agentName stays verbatim
+// as config-minted from the agents dir, while the dispatch label is
+// model-derived (the one-line preview of the dispatch task, minted
+// through formatTaskPreview), so the label member escapes at this join
+// beside the directory, idempotent over the already-escaped mint.
 resetFenceAskState();
 {
 	const savedRoot = process.env[CHILD_ASK_ROOT_ENV];
@@ -2381,6 +2418,67 @@ resetFenceAskState();
 	if (typeof savedRoot === "string") process.env[CHILD_ASK_ROOT_ENV] = savedRoot;
 	if (typeof savedToken === "string") process.env[CHILD_ASK_TOKEN_ENV] = savedToken;
 	fs.rmSync(proxyEscRoot, { recursive: true, force: true });
+}
+resetFenceAskState();
+
+// PI-1: the proxy compose escapes the provenance dispatch label member
+// beside the directory (defense-in-depth over the mint-point escape in
+// formatTaskPreview, idempotent over already-escaped text), through the
+// real childProxyHandler round trip, so a control-bearing label
+// composes into the reason as caret spellings within the wire bound
+// and the grandchild-composed tail rides verbatim.
+resetFenceAskState();
+{
+	const savedRoot = process.env[CHILD_ASK_ROOT_ENV];
+	const savedToken = process.env[CHILD_ASK_TOKEN_ENV];
+	const proxyLabelRoot = path.join(os.tmpdir(), `fence-ask-suite-proxy-label-${randomUUID()}`);
+	createForwardingRootDirs(proxyLabelRoot);
+	const proxyLabelToken = randomUUID();
+	registerLiveChild(proxyLabelToken, "proxy-label-mid", "proxy label mid dispatch", 146_000);
+	process.env[CHILD_ASK_ROOT_ENV] = proxyLabelRoot;
+	process.env[CHILD_ASK_TOKEN_ENV] = proxyLabelToken;
+	const proxyLabelHandler = childProxyHandler({ pollMs: 10 });
+	const proxyLabelPrompt = [];
+	const proxyLabelAsk = createForwardedAsk({
+		requestId: randomUUID(),
+		childToken: randomUUID(),
+		agentName: "grandchild-wire",
+		dispatchLabel: "grandchild wire label",
+		toolName: "read",
+		resolvedPath: "/opt/proxy-label-x",
+		reason: composeForwardedAskReason("/opt/grandchild\r-candidate", "recursive remove"),
+		askedAt: 146_000,
+	});
+	const proxyLabelProvenance = {
+		requestId: proxyLabelAsk.requestId,
+		childToken: randomUUID(),
+		agentName: "nested-worker",
+		dispatchLabel: "nested\rlabel\x1b",
+		directory: "/opt/proxy-label-dir",
+	};
+	const proxyLabelRuling = proxyLabelHandler(proxyLabelAsk, proxyLabelProvenance);
+	await waitFor(() => requestIdsIn(proxyLabelRoot).length === 1);
+	await serveForwardingRootTick({
+		root: proxyLabelRoot,
+		handler: async (ask, provenance) => {
+			proxyLabelPrompt.push({ ask, provenance });
+			return true;
+		},
+		now: () => 146_100,
+		maxAge: 60_000,
+	});
+	check("the label-escaping-proxy grant resolves true", await proxyLabelRuling, true);
+	const proxyLabelReason = proxyLabelPrompt[0] ? proxyLabelPrompt[0].ask.reason : "";
+	check("a raw CR byte never reaches the composed proxy reason through the dispatch label", proxyLabelReason.includes("\r"), false);
+	check("a raw ESC byte never reaches the composed proxy reason through the dispatch label", proxyLabelReason.includes("\x1b"), false);
+	checkContains("the composed proxy reason renders the dispatch label's CR caret spelling", proxyLabelReason, "nested^Mlabel");
+	checkContains("the composed proxy reason renders the dispatch label's ESC caret spelling", proxyLabelReason, "label^[");
+	checkContains("the composed proxy reason keeps the grandchild-composed tail verbatim", proxyLabelReason, "/opt/grandchild^M-candidate: recursive remove");
+	checkContains("the composed proxy reason keeps the config-minted agent name verbatim", proxyLabelReason, "forwarded nested ask from child nested-worker");
+	check("the composed proxy reason stays within the reason bound", proxyLabelReason.length <= MAX_REASON_LENGTH, true);
+	if (typeof savedRoot === "string") process.env[CHILD_ASK_ROOT_ENV] = savedRoot;
+	if (typeof savedToken === "string") process.env[CHILD_ASK_TOKEN_ENV] = savedToken;
+	fs.rmSync(proxyLabelRoot, { recursive: true, force: true });
 }
 resetFenceAskState();
 

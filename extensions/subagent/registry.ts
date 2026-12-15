@@ -13,9 +13,12 @@
  * clearing happen in place (registry.reset(), array.length = 0) so
  * references held across extensions stay valid.
  *
- * Dependency-free by design (no pi imports) so plain-node suites can
- * exercise the lifecycle directly.
+ * No pi imports by design so plain-node suites can exercise the
+ * lifecycle directly (the one cross-family import, the fence-ask
+ * display helper, is itself pi-free).
  */
+
+import { escapeControlBytesForDisplay } from "../fence-ask/ask-channel.ts";
 
 declare global {
 	// Language-level escape required by the cross-extension contract: pi
@@ -467,14 +470,18 @@ const TASK_PREVIEW_MAX_CHARS = 80;
 
 /**
  * One-line task form for single-line status surfaces (the jobs tool's
- * status line): runs of whitespace, including newlines and tabs,
- * collapse to single spaces, then the line is capped at
- * TASK_PREVIEW_MAX_CHARS. Pure, so plain-node suites pin it directly;
- * the detached snapshot's taskPreview field itself stays the raw full
- * text so multi-line surfaces keep the assignment's true shape.
+ * status line, the registry dispatch label minted at registerLiveChild):
+ * runs of whitespace, including newlines and tabs, collapse to single
+ * spaces, then the surviving C0 control bytes and ESC render as visible
+ * caret notation (^M, ^[), then the line is capped at
+ * TASK_PREVIEW_MAX_CHARS with the spellings counting toward it, so no
+ * model-authored control byte rides the minted label into a ruling
+ * surface. Pure, so plain-node suites pin it directly; the detached
+ * snapshot's taskPreview field itself stays the raw full text so
+ * multi-line surfaces keep the assignment's true shape.
  */
 export function formatTaskPreview(task: string): string {
-	return task.replace(/\s+/g, " ").slice(0, TASK_PREVIEW_MAX_CHARS);
+	return escapeControlBytesForDisplay(task.replace(/\s+/g, " ")).slice(0, TASK_PREVIEW_MAX_CHARS);
 }
 
 /**

@@ -132,9 +132,17 @@ forwarded ask under the forwarding root and polls for a decision:
   evidence the user rules on; the same helper covers the interactive
   ruling surfaces: the scope ask title's path and detail members, the
   danger title's detail member, the forwarded ask prompt title's
-  registry directory, and the nested-proxy compose's directory member,
+  registry directory and dispatch label, and the nested-proxy
+  compose's directory and dispatch label members (the two label wraps
+  defense-in-depth over the mint, idempotent over the minted form),
   while deny and block refusal reasons stay raw model-facing text and
-  the grant ledger keys from the raw candidate bytes; an over-bound
+  the grant ledger keys from the raw candidate bytes; the registry
+  dispatch label is the one-line preview of the model-authored
+  dispatch task, minted control-safe in formatTaskPreview after the
+  whitespace collapse with the spellings counting toward its
+  80-character cap, the same form the jobs status line derives, while
+  the detached snapshot's taskPreview keeps the raw full text for the
+  multi-line surfaces; an over-bound
   command text is middle-elided with an explicit `[command text
   elided]` marker (the command name and flags lead the head, trailing
   operands keep the tail, the marker labels the evidence partial), and

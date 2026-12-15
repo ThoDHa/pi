@@ -21,8 +21,8 @@
  * (thinking entries interleaved in stream order, empty and redacted
  * thinking skipped, the shared ACTIVITY_LOG_MAX cap), the
  * formatUsageSummary usage formatter, the formatTaskPreview
- * single-line task form (whitespace collapse, the 80-character cap,
- * boundary lengths),
+ * single-line task form (whitespace collapse, the control-byte caret
+ * spellings, the 80-character cap, boundary lengths),
  * per-slot agent nodes on the detached-job snapshot, the
  * replace-by-id detached-snapshot upsert (array identity preserved),
  * the globalThis-converged shared dispatch state the viewer
@@ -623,6 +623,50 @@ for (const boundaryLength of [79, 80, 81]) {
 	);
 }
 
+// PI-1: the mint caret-spells the non-whitespace C0 bytes the
+// whitespace collapse cannot reach, so the one-line form never carries
+// a raw control byte while the spoof signal stays visible, and the
+// multi-line collapse keeps its space-joined shape.
+const controlTask = "watch\x1b[31mback\bspace\x0eout\x0fsignal\x07stop\x00\nnext\tline";
+const controlPreview = formatTaskPreview(controlTask);
+const controlSpellings = [
+	["\x1b", "^["],
+	["\x08", "^H"],
+	["\x0e", "^N"],
+	["\x0f", "^O"],
+	["\x07", "^G"],
+	["\x00", "^@"],
+];
+for (const [rawByte, spelling] of controlSpellings) {
+	assert.equal(controlPreview.includes(rawByte), false, `no raw byte rides the mint (${spelling} case)`);
+	assert.equal(controlPreview.includes(spelling), true, `the control byte renders as its caret spelling ${spelling}`);
+}
+assert.equal(
+	controlPreview,
+	"watch^[[31mback^Hspace^Nout^Osignal^Gstop^@ next line",
+	"the collapsed multi-line task keeps the space-joined shape with the spellings inline",
+);
+const spellingAtCapTask = "x".repeat(78) + "\x1b" + "y";
+const spellingAtCapPreview = formatTaskPreview(spellingAtCapTask);
+assert.equal(
+	spellingAtCapPreview.length,
+	80,
+	"the escaped form is capped at 80 characters with the caret spellings counting toward the cap",
+);
+assert.equal(spellingAtCapPreview.includes("\x1b"), false, "the capped form never carries a raw control byte");
+assert.ok(
+	spellingAtCapPreview.endsWith("^["),
+	"the cap keeps the caret spelling whole when it fits (the trailing printable overrun drops)",
+);
+const danglingCaretTask = "x".repeat(79) + "\x1b" + "y";
+const danglingCaretPreview = formatTaskPreview(danglingCaretTask);
+assert.equal(danglingCaretPreview.length, 80, "the worst-case slice stays at the cap");
+assert.equal(danglingCaretPreview.includes("\x1b"), false, "the worst-case slice never leaves a raw control byte");
+assert.ok(
+	danglingCaretPreview.endsWith("^"),
+	"the worst-case slice ends on a dangling printable caret, never a raw byte",
+);
+
 // --- formatThinkingLevel: the compact display token shared by the dense surfaces ---
 
 assert.equal(formatThinkingLevel("high"), "high");
@@ -685,6 +729,35 @@ assert.equal(upsertJobs.length, 2, "replace-by-id does not grow the array");
 assert.equal(upsertJobs[0].status, "done", "the existing snapshot is replaced by id");
 assert.equal(upsertJobs[0].id, "job-1", "replacement keeps the snapshot's position");
 assert.equal(upsertJobs[1].id, "job-2", "later snapshots are untouched by the replace");
+
+// PI-1: the snapshot's taskPreview stays the raw full text, so the
+// mint fix never reaches the multi-line field and the multi-line
+// surfaces keep the assignment's true shape.
+const rawPreviewJobs = [];
+upsertDetachedJobSnapshot(rawPreviewJobs, {
+	id: "job-raw-preview",
+	mode: "single",
+	status: "running",
+	agentNames: ["scout"],
+	taskPreview: "map the\nauth\x1b[31m module",
+	startedAt: NOW,
+});
+assert.equal(rawPreviewJobs.length, 1, "the raw-preview snapshot publishes");
+assert.equal(
+	rawPreviewJobs[0].taskPreview.includes("\n"),
+	true,
+	"the snapshot's taskPreview keeps a raw newline verbatim",
+);
+assert.equal(
+	rawPreviewJobs[0].taskPreview.includes("\x1b"),
+	true,
+	"the snapshot's taskPreview keeps a raw ESC verbatim",
+);
+assert.equal(
+	rawPreviewJobs[0].taskPreview,
+	"map the\nauth\x1b[31m module",
+	"the snapshot's taskPreview stores the assignment's raw text byte-identically",
+);
 
 // Per-slot agent nodes join the snapshot additively (EXT-1-3 wiring): the
 // strip keeps reading agentNames, the navigator reads agents.
