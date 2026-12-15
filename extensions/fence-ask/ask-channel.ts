@@ -47,7 +47,10 @@
  *   lands one entry in the machine-local ask log through ask-log.ts.
  *   ruleOnOutstanding logs ask-ruled with the ruling and the session
  *   grant it produced, provenance from promptProvenanceForRequest,
- *   and a null ruling logs ask-dropped with no deny memory; the
+ *   and a null ruling logs ask-dropped with no deny memory; a ruling
+ *   whose outstanding target is gone still logs one ask-ruled entry
+ *   carrying the ruling and the vanished-asker note, with no effects
+ *   and no decision write; the
  *   admit-outcome switch logs ask-auto for granted-dedup,
  *   denied-dedup, and denied-cap (via and reason from the written
  *   wire decision, provenance from the registry's childIdentity,
@@ -567,6 +570,16 @@ export async function serveForwardingRootTick(options: TickOptions): Promise<Tic
 }
 
 /**
+ * The note carried by a ruling whose outstanding target is gone: the
+ * authority did rule, so the audit trail keeps the ruling, but there
+ * was no ledger entry left to apply it to and no grant was recorded.
+ * The no-target condition leads; the vanished asker is the production
+ * cause.
+ */
+const VANISHED_ASKER_NOTE =
+	"ruling landed with no outstanding target: the asker vanished mid-prompt before it was applied";
+
+/**
  * Rule on one outstanding entry through the injected handler, then
  * apply the answer through the ledger and write one decision per
  * involved request id. A null handler pends (staleness will evict);
@@ -574,7 +587,10 @@ export async function serveForwardingRootTick(options: TickOptions): Promise<Tic
  * treated as no authority, never as a denial. A structured denial
  * hands its via and reason to the ledger, so a cap denial that
  * crosses a proxy hop stays a cap denial below it instead of
- * recording as the user's word.
+ * recording as the user's word. A ruling whose outstanding target is
+ * gone (the asking child exited mid-prompt) still logs one ask-ruled
+ * entry carrying the ruling and the vanished-asker note, with no
+ * effects and no decision write.
  */
 async function ruleOnOutstanding(
 	options: TickOptions,
@@ -618,7 +634,25 @@ async function ruleOnOutstanding(
 		typeof ruling === "boolean"
 			? resolveChildAsk(requestId, ruling)
 			: resolveChildAsk(requestId, ruling.answer, Date.now(), { via: ruling.via, reason: ruling.reason });
-	if (outcome.kind !== "resolved") return;
+	if (outcome.kind !== "resolved") {
+		const decision = (typeof ruling === "boolean" ? ruling : ruling.answer) ? "grant" : "deny";
+		const via = typeof ruling === "boolean" ? "user" : ruling.via;
+		const composedReason =
+			typeof ruling === "boolean" ? VANISHED_ASKER_NOTE : `${VANISHED_ASKER_NOTE}; ${ruling.reason}`;
+		logServingAskEvent(
+			{
+				surface: "serving",
+				kind: "ask-ruled",
+				tool: ask.toolName,
+				directory: ask.resolvedPath,
+				evidence: ask.reason,
+				provenance: logProvenance,
+				ruling: { decision, via, reason: composedReason },
+			},
+			[ask.childToken, options.root],
+		);
+		return;
+	}
 	for (const decision of outcome.decisions) {
 		try {
 			writeForwardedDecision(options.root, decision);

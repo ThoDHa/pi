@@ -189,6 +189,17 @@ import {
 } from "../extensions/fence-ask/ask-log.ts";
 import { decideBashToolCall, forwardHeadlessAsk } from "../extensions/workspace-fence.ts";
 
+// Hermeticity over the ask-log gate: with FENCE_ASK_LOG set, the
+// serving-loop tick sections below would append entries to the live
+// extensions/workspace-fence.asks.jsonl through logServingAskEvent,
+// which reads the gate per entry and resolves the path to the
+// parent-hop default whenever no fixture pin stands. The gate is
+// cleared for the whole suite; the serving-log section sets its own
+// gate value through withLogFixture, and the ambient value is
+// restored at the bottom so the process env is left as found.
+const ambientAskLogGate = process.env[FENCE_ASK_LOG_ENV];
+delete process.env[FENCE_ASK_LOG_ENV];
+
 let failed = 0;
 let total = 0;
 function check(label, actual, expected) {
@@ -2927,6 +2938,10 @@ async function tickScenario(root, handler, nowMs, maxAge = 1_000, extra = {}) {
 
 const REDACTED_MARKER = "[redacted]";
 
+// The stable substring pinning the vanished-asker note the module
+// composes into an unapplied ruling's ask-ruled entry.
+const VANISHED_ASKER_NOTE_PIN = "vanished mid-prompt";
+
 const savedLogProvisionRoot = process.env[CHILD_ASK_ROOT_ENV];
 const savedLogProvisionToken = process.env[CHILD_ASK_TOKEN_ENV];
 delete process.env[CHILD_ASK_ROOT_ENV];
@@ -3005,6 +3020,83 @@ try {
 		);
 		check("the ask-dropped entry keeps the registry provenance", entry.provenance.agentName, "log-worker-n");
 		check("the ask-dropped entry records no ruling", "ruling" in entry, false);
+	});
+
+	// The vanished asker: the handler's ruling lands after the child
+	// exited mid-prompt, so resolveChildAsk finds no outstanding
+	// target; the ruling still records as one ask-ruled entry carrying
+	// the note, with no effects, no decision file, and no resolution
+	// count, and the request file stays for the aged sweep, which
+	// removes it unlogged.
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		const vanishedChild = randomUUID();
+		registerLiveChild(vanishedChild, "log-worker-v", "log dispatch v", 30_000);
+		const vanishedAsk = servingAsk(vanishedChild, "/opt/log-vanished", `vanished asker ask citing ${vanishedChild}`);
+		writeForwardedAsk(scenarioRoot, vanishedAsk);
+		const ruledSummary = await tickScenario(scenarioRoot, async () => {
+			releaseChild(vanishedChild);
+			return true;
+		}, 40_000);
+		const lines = readLogLines(fixturePath);
+		check("the vanished-asker tick logged exactly one entry", lines.length, 1);
+		const entry = JSON.parse(lines[0]);
+		check("the vanished-asker entry stays an ask-ruled entry", entry.kind, "ask-ruled");
+		check("the vanished-asker entry records the grant decision", entry.ruling.decision, "grant");
+		check("the vanished-asker entry records the user via", entry.ruling.via, "user");
+		checkContains("the vanished-asker entry's reason names the vanished asker", entry.ruling.reason, VANISHED_ASKER_NOTE_PIN);
+		check("the vanished-asker entry records no effects", "effects" in entry, false);
+		check("the vanished-asker entry names the registry agent", entry.provenance.agentName, "log-worker-v");
+		check("the vanished-asker entry names the registry dispatch label", entry.provenance.dispatchLabel, "log dispatch v");
+		check("the vanished-asker entry never carries the child token", lines[0].includes(vanishedChild), false);
+		check("the vanished-asker entry never carries the served root", lines[0].includes(scenarioRoot), false);
+		check("the vanished-asker tick counted no resolution", ruledSummary.resolved, 0);
+		check("the vanished-asker tick wrote no decision file", fs.readdirSync(path.join(scenarioRoot, RESPONSES_DIR_NAME)).length, 0);
+		check("the vanished-asker request file remains after the ruling tick", requestIdsIn(scenarioRoot).length, 1);
+		fs.utimesSync(path.join(scenarioRoot, REQUESTS_DIR_NAME, `${vanishedAsk.requestId}.json`), 0, 0);
+		const sweptSummary = await tickScenario(scenarioRoot, null, 40_200);
+		check("the aged sweep removed the vanished-asker request file", requestIdsIn(scenarioRoot).length, 0);
+		check("the aged sweep logged no second entry", readLogLines(fixturePath).length, 1);
+		check("the aged sweep counted no resolution", sweptSummary.resolved, 0);
+	});
+
+	// The vanished asker under a structured denial: the deny decision
+	// keeps the authority's own via and the reason composes the note
+	// with the denial's own reason.
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		const vanishedDenyChild = randomUUID();
+		registerLiveChild(vanishedDenyChild, "log-worker-w", "log dispatch w", 30_000);
+		writeForwardedAsk(scenarioRoot, servingAsk(vanishedDenyChild, "/opt/log-vanished-deny", "vanished asker deny ask evidence"));
+		await tickScenario(scenarioRoot, async () => {
+			releaseChild(vanishedDenyChild);
+			return { answer: false, via: "cap", reason: "cap crossed at the hop above" };
+		}, 40_000);
+		const entry = JSON.parse(readLogLines(fixturePath)[0]);
+		check("the vanished-asker denial stays an ask-ruled entry", entry.kind, "ask-ruled");
+		check("the vanished-asker denial records the deny decision", entry.ruling.decision, "deny");
+		check("the vanished-asker denial keeps the authority's via", entry.ruling.via, "cap");
+		checkContains("the vanished-asker denial's reason composes the note", entry.ruling.reason, VANISHED_ASKER_NOTE_PIN);
+		checkContains("the vanished-asker denial's reason keeps the denial's own reason", entry.ruling.reason, "cap crossed at the hop above");
+		check("the vanished-asker denial records no effects", "effects" in entry, false);
+	});
+
+	// The vanished asker under a plain boolean denial: the false
+	// ruling maps to the deny decision with the user via and the note
+	// alone, the last unexercised derivation cell.
+	await servingLogScenario(async (fixturePath, scenarioRoot) => {
+		const vanishedFalseChild = randomUUID();
+		registerLiveChild(vanishedFalseChild, "log-worker-x", "log dispatch x", 30_000);
+		writeForwardedAsk(scenarioRoot, servingAsk(vanishedFalseChild, "/opt/log-vanished-false", "vanished asker false ask evidence"));
+		await tickScenario(scenarioRoot, async () => {
+			releaseChild(vanishedFalseChild);
+			return false;
+		}, 40_000);
+		const entry = JSON.parse(readLogLines(fixturePath)[0]);
+		check("the vanished-asker boolean denial stays an ask-ruled entry", entry.kind, "ask-ruled");
+		check("the vanished-asker boolean denial records the deny decision", entry.ruling.decision, "deny");
+		check("the vanished-asker boolean denial records the user via", entry.ruling.via, "user");
+		checkContains("the vanished-asker boolean denial's reason names the note", entry.ruling.reason, VANISHED_ASKER_NOTE_PIN);
+		check("the vanished-asker boolean denial's reason carries no composed denial reason", entry.ruling.reason.includes("; "), false);
+		check("the vanished-asker boolean denial records no effects", "effects" in entry, false);
 	});
 
 	// The granted-dedup auto outcome: the entry's provenance can only
@@ -3228,6 +3320,9 @@ try {
 resetFenceAskState();
 
 // ---------------------------------------------------------------------
+
+if (typeof ambientAskLogGate === "string") process.env[FENCE_ASK_LOG_ENV] = ambientAskLogGate;
+check("the suite leaves the ask-log gate env at its start state", process.env[FENCE_ASK_LOG_ENV], ambientAskLogGate);
 
 const passed = total - failed;
 console.log(`\n${passed}/${total} passed, ${failed} failed`);
