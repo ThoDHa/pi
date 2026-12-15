@@ -10,7 +10,7 @@
  * position and a position-enumerated check re-opens a silent-allow
  * hole at every position it fails to name. The EXT-68 safe class
  * narrows the traversal by node structure alone: an operator-free
- * expansion whose sole variable-bearing child is a special_variable_name spelling an
+ * expansion whose sole named child is a special_variable_name spelling an
  * integer-valued special parameter ($?, ${?}, $$, $#, $! - values
  * bash derives from shell state alone, provably integers) records
  * nothing, while every user-data-bearing expansion (ordinary
@@ -189,7 +189,7 @@ import { withBashParse, type BashSyntaxNode } from "./bash-parser.ts";
 
 /** The bash scope pass's extraction stage for one command, as pure data. */
 export interface BashScanResult {
-	/** The walk met an expansion node (any form bash would expand: $, ${}, $(), $(( )), backticks, process substitution, ANSI-C quoting) anywhere in the parsed tree: one position-blind traversal flags every expansion node the grammar produces except the safe class, an operator-free expansion whose sole variable-bearing child is a special_variable_name spelling an integer-valued special parameter ($?, ${?}, $$, $#, $! - the value bash derives from shell state alone, provably an integer), which records nothing (an operator-carrying brace form, the indirect bang or the length hash, floors; escapes honored by the grammar; single-quoted text exempt except under executor shapes and seam-active heredoc or here-string text carrying a raw $ or backtick). */
+	/** The walk met an expansion node (any form bash would expand: $, ${}, $(), $(( )), backticks, process substitution, ANSI-C quoting) anywhere in the parsed tree: one position-blind traversal flags every expansion node the grammar produces except the safe class, an operator-free expansion whose sole named child is a special_variable_name spelling an integer-valued special parameter ($?, ${?}, $$, $#, $! - the value bash derives from shell state alone, provably an integer), which records nothing (an operator-carrying brace form, the indirect bang or the length hash, floors; escapes honored by the grammar; single-quoted text exempt except under executor shapes and seam-active heredoc or here-string text carrying a raw $ or backtick). */
 	substitution: boolean;
 	/** An executor invocation anywhere in one command node's token stream: a shell/su token with a -c or su long --command flag, ssh, eval, or a payload-carrying interpreter (python, node, perl, ruby, php, Rscript, osascript, lua) with its payload flag. Detection is position-independent over the stream, so a prefixed payload (sudo bash -c, watch bash -c, env python3 -c) re-splits exactly as a bare one does. */
 	executor: boolean;

@@ -1674,7 +1674,7 @@ export type { BashScanResult };
  * the EXT-40 bounded classification cannot clear (one position-blind
  * traversal; a proven-bounded command substitution does not floor and
  * surfaces in boundedSubstitutions with its inner operands; the
- * EXT-68 safe class, an expansion whose sole variable-bearing child is
+ * EXT-68 safe class, an expansion whose sole named child is
  * a special_variable_name spelling an integer-valued special parameter
  * - $?, ${?}, $$, $#, $! - records nothing, so the exit-status capture
  * idiom passes), operands are
