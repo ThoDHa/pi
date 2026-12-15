@@ -11,13 +11,21 @@
  *
  * The gate is an inverted allowlist: a tool-input path is allowed only
  * when EVERY resolution candidate (lexical, kernel-style symlink-plus-
- * dotdot, realpath, write-ahead ancestor) lands inside the session cwd
- * subtree, the os.tmpdir() subtree, or one of the PISCOPE_EXTRA_ROOTS
- * entries; any candidate outside, and any input the core cannot prove
- * usable, asks. Asking is the fail-closed direction: over-asking is
- * acceptable, silent allowing is not. This is why a path that reaches
- * scope only THROUGH a symlink planted outside it still asks: its
- * lexical candidate stays outside, and every candidate must clear.
+ * dotdot, realpath, write-ahead ancestor), canonicalized before the
+ * match (the realpath of its deepest existing ancestor joined with the
+ * unresolved tail, falling back to the candidate's own spelling when
+ * nothing resolves), lands inside the session cwd subtree, the
+ * os.tmpdir() subtree, or one of the PISCOPE_EXTRA_ROOTS entries; any
+ * candidate whose canonical form lands outside, and any input the core
+ * cannot prove usable, asks. Asking is the fail-closed direction:
+ * over-asking is acceptable, silent allowing is not. The match is
+ * resolution-authoritative (EXT-72), not spelling-authoritative: a
+ * path spelled THROUGH a symlink planted outside the scope allows
+ * when every candidate resolves inside a root (the reverse-symlink pin
+ * below is the one expectation this flipped from ask), while any
+ * candidate whose resolution escapes still asks, so the canonicalizing
+ * match admits no file an allowed root's own spelling could not
+ * already reach.
  *
  * Fixture trees are mkdtemp'd under os.tmpdir(). Two root modes:
  * real-scope mode (buildAllowedRoots default: fixture cwd + real /tmp,
@@ -140,6 +148,7 @@ import cwdScopeGate, {
 	RELEASE_DIGEST_PINS,
 	SEAL_DIGEST_FILES,
 	buildAllowedRoots,
+	canonicalizeScopeCandidate,
 	computeFileDigest,
 	decideBashToolCall,
 	decidePathToolCall,
@@ -488,9 +497,35 @@ try {
 		"ask",
 	);
 	check(
-		"reverse symlink (outside link into scope) asks: lexical candidate stays outside",
+		"reverse symlink (outside link into scope) allows: every candidate canonicalizes inside (resolution decides scope, not spelling)",
 		resolveScopeTarget(cwdDir, customRoots, linkIn).scope,
-		"ask",
+		"allow",
+	);
+
+	// --- EXT-72: symlinked spellings of in-scope paths allow ------------
+	// The match compares canonical candidates, so an operand spelled
+	// through a link planted outside every root (the dev-root topology:
+	// link-cwd mirrors the dev root pointing at the managed install)
+	// allows when its resolution lands in the session-cwd subtree.
+	check(
+		"link-cwd operand to an existing file allows",
+		resolveScopeTarget(cwdDir, customRoots, path.join(linkCwd, "inside", "file.txt")).scope,
+		"allow",
+	);
+	check(
+		"the link-cwd spelling of the session cwd itself allows (canonical exact root match)",
+		resolveScopeTarget(cwdDir, customRoots, linkCwd).scope,
+		"allow",
+	);
+	checkContains(
+		"link-cwd operand's allow detail names the canonical root",
+		resolveScopeTarget(cwdDir, customRoots, linkCwd).detail,
+		cwdDir,
+	);
+	check(
+		"write-ahead tail spelled through link-cwd allows (canonical ancestor join lands in scope)",
+		resolveScopeTarget(cwdDir, customRoots, path.join(linkCwd, "not-yet", "new.md")).scope,
+		"allow",
 	);
 
 	// --- F2: dangling FINAL symlinks resolve to the create location -----
@@ -561,6 +596,59 @@ try {
 		fs.chmodSync(lockedDir, 0o700);
 	}
 
+	// --- EXT-72-1: canonicalizer helper pins ----------------------------
+	check(
+		"canonicalizer: existing tail returns the realpath",
+		canonicalizeScopeCandidate(inFile),
+		fs.realpathSync(inFile),
+	);
+	check(
+		"canonicalizer: missing tail joins the deepest existing ancestor's realpath with the unresolved tail",
+		canonicalizeScopeCandidate(path.join(cwdDir, "not-yet", "helper-pin.md")),
+		path.join(fs.realpathSync(cwdDir), "not-yet", "helper-pin.md"),
+	);
+	check(
+		"canonicalizer: ELOOP on the full resolution falls back to the parent-joined spelling of the candidate",
+		canonicalizeScopeCandidate(loopA),
+		path.join(fs.realpathSync(cwdDir), "loop-a"),
+	);
+	{
+		const helperLockedDir = path.join(fixtureRoot, "helper-locked");
+		const helperDangle = path.join(cwdDir, "dangle-helper-eacc");
+		fs.symlinkSync(path.join(helperLockedDir, "secret.txt"), helperDangle, "file");
+		fs.mkdirSync(helperLockedDir);
+		fs.writeFileSync(path.join(helperLockedDir, "secret.txt"), "fixture");
+		fs.chmodSync(helperLockedDir, 0o000);
+		try {
+			let helperProbe = "ok";
+			try {
+				fs.realpathSync(path.join(helperLockedDir, "secret.txt"));
+			} catch (err) {
+				helperProbe = err.code;
+			}
+			if (helperProbe === "EACCES") {
+				check(
+					"canonicalizer: EACCES on the full resolution falls back to the candidate's own spelling",
+					canonicalizeScopeCandidate(helperDangle),
+					path.join(fs.realpathSync(cwdDir), "dangle-helper-eacc"),
+				);
+			} else {
+				check(
+					`permission-denied fixture not portable (${helperProbe}); kernel resolves it, canonicalizer returns the realpath`,
+					canonicalizeScopeCandidate(helperDangle),
+					fs.realpathSync(helperDangle),
+				);
+			}
+		} finally {
+			fs.chmodSync(helperLockedDir, 0o700);
+		}
+	}
+	check(
+		"canonicalizer: fully unresolvable candidate falls back to its own spelling",
+		canonicalizeScopeCandidate("/workspace-fence-nonexistent-probe/helper-pin.md"),
+		"/workspace-fence-nonexistent-probe/helper-pin.md",
+	);
+
 	// --- custom-root mode: extra roots widen scope ----------------------
 	const extraRoots = parseExtraRoots(outsideDir);
 	check("parseExtraRoots realpaths the entry", JSON.stringify(extraRoots), JSON.stringify([outsideDir]));
@@ -591,6 +679,22 @@ try {
 	check(
 		"declared root subtree reachable via literal name allows",
 		resolveScopeTarget(cwdDir, dualRoots, path.join(linkExtra, "sub", "target.txt")).scope,
+		"allow",
+	);
+
+	// --- EXT-72: symlinked spelling of a declared extra root ------------
+	// link-extra is planted outside every root and resolves INTO the
+	// declared extra root; only the canonical candidate matches, the
+	// literal spelling is not among the roots (unlike the DC-3 dual
+	// forms just above, which declare both names).
+	check(
+		"symlinked spelling of an extra-root subtree allows (canonical candidate matches the realpath root form)",
+		resolveScopeTarget(cwdDir, widenedRoots, path.join(linkExtra, "sub", "target.txt")).scope,
+		"allow",
+	);
+	check(
+		"the link-extra spelling of the extra root itself allows (canonical exact root match)",
+		resolveScopeTarget(cwdDir, widenedRoots, linkExtra).scope,
 		"allow",
 	);
 
@@ -1381,6 +1485,11 @@ try {
 		"pass",
 	);
 	check("in-scope ls passes", gate({ toolName: "ls", input: { path: "inside" } }).action, "pass");
+	check(
+		"read through the link-cwd spelling passes (EXT-72 canonical match)",
+		gate({ input: { path: path.join(linkCwd, "inside", "file.txt") } }).action,
+		"pass",
+	);
 	check("ls absent path mirrors the tool's cwd default", gate({ toolName: "ls", input: {} }).action, "pass");
 	check("ls empty path mirrors the tool's cwd default", gate({ toolName: "ls", input: { path: "" } }).action, "pass");
 	check(
@@ -1657,6 +1766,26 @@ try {
 		"pushd through a bare symlinked name asks",
 		(await bashGate({ input: { command: "pushd link-out" } })).action,
 		"ask",
+	);
+	check(
+		"cd through a bare link-cwd relative name passes (the operand resolves inside the session cwd)",
+		(await bashGate({ input: { command: "cd link-cwd" } })).action,
+		"pass",
+	);
+	check(
+		"pushd through a bare link-cwd relative name passes (the operand resolves inside the session cwd)",
+		(await bashGate({ input: { command: "pushd link-cwd" } })).action,
+		"pass",
+	);
+	check(
+		"cd through the link-cwd spelling allows: every candidate canonicalizes inside (resolution decides scope, not spelling)",
+		(await bashGate({ input: { command: `cd ${linkCwd}` } })).action,
+		"pass",
+	);
+	check(
+		"pushd through the link-cwd spelling allows: every candidate canonicalizes inside (resolution decides scope, not spelling)",
+		(await bashGate({ input: { command: `pushd ${linkCwd}` } })).action,
+		"pass",
 	);
 	check("bare cd asks (home is not lexically resolvable)", (await bashGate({ input: { command: "cd" } })).action, "ask");
 	check(

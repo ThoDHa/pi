@@ -4,10 +4,7 @@ The fence is the session's directory whitelist: reads, writes, and command opera
 
 ## Policy
 
-The allowed scope is the session working directory, the temp directory,
-and every extra root from the configuration surface below. A gated call
-whose resolved target escapes that scope fails closed. Three postures
-matter:
+The allowed scope is the session working directory, the temp directory, and every extra root from the configuration surface below. The verdict decides by resolution, not spelling: every resolution candidate a gated call's operand produces is canonicalized (the realpath of its deepest existing ancestor joined with the unresolved tail, falling back to the operand's own spelling when nothing resolves) before the containment match, so an operand spelled through a symlink planted outside the scope (a dev-root spelling of the rooted repo subtree, for example) passes when its resolution lands inside a root, while any candidate whose resolution escapes the scope fails closed. The canonicalization is an accuracy fix, not a scope relaxation (EXT-72): the admitted file set is identical to what an allowed root's own spelling already reaches. Three postures matter:
 
 - Clean seal: out-of-scope access in an interactive session prompts the
   user; in a headless dispatched child it forwards the ask to the

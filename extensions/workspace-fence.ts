@@ -294,9 +294,21 @@
  * (lexical, kernel-style symlink-plus-dotdot, realpath, write-ahead
  * ancestor resolution) with the verdict inverted: the guard denies when
  * ANY candidate lands inside a protected tree; this gate asks unless
- * EVERY candidate lands inside an allowed root. Both directions are
- * fail-closed: input the core cannot prove usable (non-string, empty)
- * asks, never allows. One extension beyond the guard: when the
+ * EVERY candidate, canonicalized through canonicalizeScopeCandidate
+ * before the containment match, lands inside an allowed root. The
+ * canonicalization is an accuracy fix, not a scope relaxation
+ * (EXT-72): the match is resolution-authoritative, so a spelling whose
+ * every candidate resolves into a root (a path named through a symlink
+ * planted outside the scope, such as a dev-root spelling of the rooted
+ * repo subtree) passes without an ask, the admitted file set stays
+ * identical to what an allowed root's own spelling already reaches,
+ * and any candidate whose resolution escapes still asks. Both
+ * directions are fail-closed: input the core cannot prove usable
+ * (non-string, empty) asks, never allows, and canonicalization failure
+ * climbs to the deepest resolvable ancestor, falling back to the
+ * candidate's own spelling when nothing resolves, which keeps the
+ * EACCES and ELOOP classes on their prior verdicts. One
+ * extension beyond the guard: when the
  * target's realpath fails because its final component is a dangling
  * symlink, the link is chased and the resolved target joins the
  * candidates, because the write tool creates THROUGH the final
@@ -1368,17 +1380,55 @@ function chaseDanglingFinalSymlink(linkPath: string): string | null {
 }
 
 /**
+ * The canonical form of one resolution candidate for the scope match:
+ * the candidate's realpath when it resolves, otherwise the realpath of
+ * its deepest existing ancestor joined with the unresolved tail (the
+ * write-ahead shape; the walk tries the deepest ancestor first and
+ * climbs until one resolves), otherwise the candidate's own spelling
+ * when no ancestor resolves. The verdict core runs every candidate
+ * through this helper before the containment match (EXT-72), so the
+ * match decides by resolution, not spelling: a symlinked spelling of
+ * an in-scope path canonicalizes into the root, while every resolution
+ * that escapes still fails the match. EACCES and ELOOP classes keep
+ * their own spellings where no ancestor resolves, preserving today's
+ * verdicts for the loop pair and the permission-denied branch.
+ */
+export function canonicalizeScopeCandidate(candidate: string): string {
+	try {
+		return fs.realpathSync(candidate);
+	} catch {
+		const parts = candidate.split(path.sep);
+		for (let cut = parts.length - 1; cut > 1; cut--) {
+			const head = parts.slice(0, cut).join(path.sep);
+			const tail = parts.slice(cut).join(path.sep);
+			try {
+				const realHead = fs.realpathSync(head || path.sep);
+				return path.join(realHead, tail);
+			} catch {
+				continue;
+			}
+		}
+		return candidate;
+	}
+}
+
+/**
  * Full resolution verdict for one raw tool-input path. Candidates: the
  * lexical resolution, the kernel-style resolution (symlinks resolved
  * before dot-dots apply), the realpath when the target exists, and the
  * deepest-existing-ancestor realpath joined with the unresolved tail
  * for write-ahead targets; when that realpath fails on a dangling
  * FINAL symlink, the chased create location joins the candidates too
- * (the write tool creates through the final symlink). Allowed only
- * when EVERY candidate lands inside an allowed root; any candidate
- * outside, and any input the core cannot prove usable, asks. The ask
- * verdict names the escaping candidate so the handler can surface an
- * actionable reason. A degraded seal asks before any resolution runs:
+ * (the write tool creates through the final symlink). Every candidate
+ * canonicalizes (canonicalizeScopeCandidate: realpath, else the
+ * deepest-existing-ancestor form, else the candidate's own spelling)
+ * before the containment match, and the verdict allows only when EVERY
+ * canonical candidate lands inside an allowed root; any candidate
+ * whose canonical form lands outside, and any input the core cannot
+ * prove usable, asks. The ask verdict names the first failing
+ * canonical form so the handler can surface an actionable reason;
+ * canonicalization failure falls back to the candidate's own spelling,
+ * so unresolvable classes keep their prior verdicts. A degraded seal asks before any resolution runs:
  * parity with the running release is a precondition for trusting the
  * replicated transforms. The seal argument is suite injection: pass a
  * SealState to decide against it verbatim, or omit it to consume the
@@ -1420,34 +1470,24 @@ export function resolveScopeTarget(
 	try {
 		candidates.push(fs.realpathSync(lexical));
 	} catch {
-		const parts = lexical.split(path.sep);
-		for (let cut = parts.length - 1; cut > 1; cut--) {
-			const head = parts.slice(0, cut).join(path.sep);
-			const tail = parts.slice(cut).join(path.sep);
-			try {
-				const realHead = fs.realpathSync(head || path.sep);
-				candidates.push(path.join(realHead, tail));
-				break;
-			} catch {
-				continue;
-			}
-		}
+		candidates.push(canonicalizeScopeCandidate(lexical));
 		if (isSymbolicLinkPath(lexical)) {
 			const chased = chaseDanglingFinalSymlink(lexical);
 			if (chased !== null) candidates.push(chased);
 		}
 	}
 	for (const candidate of candidates) {
-		if (!isInsideRoots(candidate, allowedRoots)) {
+		const canonical = canonicalizeScopeCandidate(candidate);
+		if (!isInsideRoots(canonical, allowedRoots)) {
 			return {
 				path: lexical,
 				scope: "ask",
-				detail: `${candidate} resolves outside the session cwd, the temp directory, and every extra allowed root${originClause}; approve interactively or widen the extra roots (${FENCE_CONFIG_FILE} or ${EXTRA_ROOTS_ENV})`,
-				escapingCandidate: candidate,
+				detail: `${canonical} resolves outside the session cwd, the temp directory, and every extra allowed root${originClause}; approve interactively or widen the extra roots (${FENCE_CONFIG_FILE} or ${EXTRA_ROOTS_ENV})`,
+				escapingCandidate: canonical,
 			};
 		}
 	}
-	const matched = allowedRoots.find((root) => isInsideRoots(lexical, [root]));
+	const matched = allowedRoots.find((root) => isInsideRoots(canonicalizeScopeCandidate(lexical), [root]));
 	return {
 		path: lexical,
 		scope: "allow",
