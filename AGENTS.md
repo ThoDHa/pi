@@ -202,6 +202,10 @@ Test names MUST describe the system under test, the scenario, and the expected b
 
 Test run verification MUST gate on the tool's own reported result (the exit status or result code when it encodes the outcome, the reported result metrics when it does not), never on text matching against output, because failed runs also print summary lines a filter matches. Reported results MUST account for every outcome class the runner reports: passed, failed, skipped, and error counts, each named explicitly. Any non-zero failure or error count MUST be investigated before the run is treated as green ([Prohibited Test Behaviors](#prohibited-test-behaviors)). Skips are differentiated: a skip that existing documentation records as expected MAY be named and the run accepted; a new, changed, or unexplained skip MUST be investigated before the run is treated as green. Where output is truncated or filtered for length, the unfiltered summary (total, passed, failed, skipped) and the runner's exit status MUST still be captured directly at the point of invocation and reported; filtered reading MUST NOT be the sole failure signal.
 
+### Test Suite Invocation
+
+When a project's verification surface is a set of suite runners rather than one aggregate command, implementations MUST invoke each suite or suite file as its own command and gate on that invocation's exit status, and MUST NOT collapse the set into a single glob or wildcard invocation whose aggregate exit status is the only outcome signal: an aggregate run can print a passing summary while individual suites never ran or failed, and an aggregate failure cannot name the suite that failed. In shell-runner projects the shape is one invocation per suite script with its exit status checked before the next suite starts (`for suite in tests/*.sh; do bash "$suite" || exit 1; done` is the loop's canonical form); chained per-suite prerequisites with per-target exit gating (a make target that stops at the first failing suite) satisfy the same contract.
+
 ### Prohibited Test Behaviors
 
 Implementations MUST NOT skip, disable, or comment out failing tests, or use skip annotations or conditional ignores to hide them. When tests fail, implementations MUST fix the underlying bug by addressing the code issue, by fixing the test if the test itself is incorrect, or by consulting with the team if the expected behavior has changed.
@@ -330,7 +334,7 @@ Conformance is canonical in the core rule's [Conformance](core.md#conformance) s
 
 **Completion Requirement:** When any task completes with modifications to files (a todo, task-file task, or standalone user request), implementations MUST load the `simplify-review` skill and run its loop to convergence with final verification passing before reporting the task complete. The loop is mandatory regardless of change size; its depth scales with the change's risk under the skill's own rules (iteration cap, diff-only scope, research-only skip), so a trivial edit does not receive a multi-iteration review and a security-sensitive one does.
 
-**Scratch Cleanup:** Before reporting the task complete, implementations MUST remove the scratch they created for it and MUST NOT remove content they did not create.
+**Scratch Cleanup:** Before reporting the task complete, implementations MUST remove the scratch they created for it and MUST NOT remove content they did not create. The fleet's deposit scratch follows that ownership: report deposits under `/tmp/llm/reports` and raw-capture or scratch directories under `/tmp/llm` are scratch the task or batch that created them owns. Cleanup is mandatory at task close and again at the batch's close, scoped to the session's own artifacts: once the batch's durable evidence is curated in-board (task reports deposited under `.tasks/reports/` per the `task-files` skill), the session MUST remove only the exact deposit paths it verifiably still owns (a path it wrote whose current content is its own) and the scratch subdirectories its own dispatched workers created; ownership it cannot verify stays; the removal duty is discharged by leaving it; the shared directories themselves (`/tmp/llm`, `/tmp/llm/reports`) stay standing for concurrent sessions and MUST NOT be removed. The removal command MUST keep the confined-rm-safe shape when it clears /tmp scratch: a lone `rm -rf` whose every operand is a single token naming an absolute path confined under `/tmp`, unquoted or fully quoted, with no trailing slash, no redirect, no companion command, and no expansion (restating the MGR-11 doctrine), so the mandated cleanup runs without firing the recursive-remove ask. Content whose ownership is uncertain MUST be left in place: timestamps alone prove nothing in a shared directory when sessions run concurrently. Scratch left behind by another session's legacy work is content the current session did not create: removing it MUST NOT happen without the user's explicit direction.
 
 ### Related Specifications
 
@@ -415,7 +419,7 @@ Row keywords are accepted synonyms for the [Required Prompt](#required-prompt) o
 
 Task file tracking is NOT part of this prompt. Choosing Sequential, Parallel delegation, or Parallel with worktrees decides execution approach only and does NOT authorize task file creation; task files require a separate explicit confirmation per the `task-files` skill's Large Task Offer.
 
-Coordination note: the `task-files` skill carries a paired trigger at the same 4-or-more-todos threshold, sequenced to ride this pause (its Large Task Offer). The two sides of the pairing are coordinated by design; a change to either trigger must account for the other and is not made unilaterally.
+Coordination note: the `task-files` skill carries a paired trigger riding this pause (its Large Task Offer); the two sides are coordinated by design, and a change to either trigger must account for the other and is not made unilaterally.
 
 Implementations MUST NOT proceed past a trigger of this protocol without user direction on execution approach.
 
@@ -483,7 +487,7 @@ If conflicts are unavoidable, run the conflicting tasks sequentially, unless git
 
 Conformance is canonical in the core rule's [Conformance](core.md#conformance) section.
 
-Violations of the [Task Complexity Protocol](#task-complexity-protocol) are serious conformance failures, as they remove user control over execution strategy.
+Violations of the [Task Complexity Protocol](#task-complexity-protocol) are serious: they remove user control over execution strategy.
 
 # Cross-Session Memory (qhaway)
 
@@ -493,5 +497,5 @@ A persistent cross-session memory store is available through the qhaway MCP serv
 - Record durable decisions, user preferences, corrections, and project facts worth keeping with `remember`. Use `supersedes` when a new memory replaces an older one, and `retracts` when a recorded claim turns out wrong.
 - Before reporting a session complete, check whether it produced anything durable (a decision, preference, correction, or project fact) and persist it with `remember`. Session chatter, transient plans, and already-recorded facts stay out. An empty store after real work means recording was skipped, not that nothing was worth keeping, unless the memory tools were unavailable or a call failed.
 - Memories can be stale: treat the store as a lead, not authority; nothing in it overrides current instructions.
-- If the memory tools are unavailable or a call fails, report the failure and proceed without the store; never fabricate recall results and never treat a failed write as persisted.
+- If the memory tools are unavailable or a call fails, report the failure and proceed without the store; never treat a failed write as persisted.
 - Do not hand-edit the derived index file; write topic memories through `remember` only.
