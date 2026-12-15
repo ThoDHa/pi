@@ -25,6 +25,10 @@ export interface AgentConfig {
 
 export interface AgentDiscoveryResult {
 	agents: AgentConfig[];
+	/** Agents loaded from the user directory (empty when scope is "project"). */
+	userAgents: AgentConfig[];
+	/** Agents loaded from the project directory (empty when scope is "user" or no project directory exists). */
+	projectAgents: AgentConfig[];
 	projectAgentsDir: string | null;
 }
 
@@ -168,7 +172,7 @@ export function discoverAgents(cwd: string, scope: AgentScope): AgentDiscoveryRe
 		for (const agent of projectAgents) agentMap.set(agent.name, agent);
 	}
 
-	return { agents: Array.from(agentMap.values()), projectAgentsDir };
+	return { agents: Array.from(agentMap.values()), userAgents, projectAgents, projectAgentsDir };
 }
 
 export function formatAgentList(agents: AgentConfig[], maxItems: number): { text: string; remaining: number } {
@@ -179,4 +183,90 @@ export function formatAgentList(agents: AgentConfig[], maxItems: number): { text
 		text: listed.map((a) => `${a.name} (${a.source}): ${a.description}`).join("; "),
 		remaining,
 	};
+}
+
+const AGENT_ROSTER_FIELD_MAX_LENGTH = 200;
+const AGENT_ROSTER_FIELD_TRUNCATION_MARKER = "…";
+const AGENT_ROSTER_NO_DESCRIPTION_PLACEHOLDER = "(no description)";
+
+interface AgentRosterEntry {
+	name: string;
+	description: string;
+	scope: "user" | "project" | "user+project";
+}
+
+/**
+ * Render the agent roster as a startup-prompt section following the
+ * harness's skills-block precedent: an intro line naming the subagent tool,
+ * a legend stating the dispatch semantics, and an `<available_agents>` block
+ * with one entry per discoverable agent (name, description, scope). A name
+ * defined in both scopes renders once, labeled `user+project`, carrying the
+ * user definition's description because that is what the default `user`
+ * dispatch resolves to. Returns an empty string for an empty discovery so
+ * the caller omits the section entirely.
+ */
+export function formatAgentRosterForPrompt(discovery: AgentDiscoveryResult): string {
+	const entries = buildRosterEntries(discovery.userAgents, discovery.projectAgents);
+	if (entries.length === 0) return "";
+
+	const lines = [
+		"The following agents can be dispatched through the subagent tool.",
+		'Dispatch defaults to agentScope "user": user agents dispatch without extra parameters.',
+		'Project agents additionally require agentScope "both" (or "project") and, in interactive untrusted projects, pass the project-agents trust gate; headless sessions dispatch them without confirmation.',
+		'A name defined in both scopes resolves to the project definition under "both"/"project" and to the user definition under "user".',
+		"",
+		"<available_agents>",
+	];
+	for (const entry of entries) {
+		lines.push("  <agent>");
+		lines.push(`    <name>${escapeXml(entry.name)}</name>`);
+		lines.push(`    <description>${escapeXml(entry.description)}</description>`);
+		lines.push(`    <scope>${entry.scope}</scope>`);
+		lines.push("  </agent>");
+	}
+	lines.push("</available_agents>");
+	return lines.join("\n");
+}
+
+function buildRosterEntries(userAgents: AgentConfig[], projectAgents: AgentConfig[]): AgentRosterEntry[] {
+	// Last occurrence wins per name, matching the merged map's resolution.
+	const latestUserByName = new Map(userAgents.map((agent) => [agent.name, agent]));
+	const latestProjectByName = new Map(projectAgents.map((agent) => [agent.name, agent]));
+	const entries: AgentRosterEntry[] = [];
+	for (const [name, agent] of latestUserByName) {
+		entries.push({
+			name: renderRosterName(name),
+			description: renderRosterDescription(agent.description),
+			scope: latestProjectByName.has(name) ? "user+project" : "user",
+		});
+	}
+	for (const [name, agent] of latestProjectByName) {
+		if (latestUserByName.has(name)) continue;
+		entries.push({ name: renderRosterName(name), description: renderRosterDescription(agent.description), scope: "project" });
+	}
+	return entries;
+}
+
+function renderRosterName(rawName: string): string {
+	return boundRosterField(rawName.replace(/\s+/g, " ").trim());
+}
+
+function renderRosterDescription(rawDescription: string): string {
+	const collapsed = rawDescription.replace(/\s+/g, " ").trim();
+	if (collapsed === "") return AGENT_ROSTER_NO_DESCRIPTION_PLACEHOLDER;
+	return boundRosterField(collapsed);
+}
+
+function boundRosterField(collapsed: string): string {
+	if (collapsed.length <= AGENT_ROSTER_FIELD_MAX_LENGTH) return collapsed;
+	return collapsed.slice(0, AGENT_ROSTER_FIELD_MAX_LENGTH) + AGENT_ROSTER_FIELD_TRUNCATION_MARKER;
+}
+
+function escapeXml(text: string): string {
+	return text
+		.replace(/&/g, "&amp;")
+		.replace(/</g, "&lt;")
+		.replace(/>/g, "&gt;")
+		.replace(/"/g, "&quot;")
+		.replace(/'/g, "&apos;");
 }

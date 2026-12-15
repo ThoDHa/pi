@@ -23,7 +23,7 @@
  * the schema constants over the typebox stub, the exit hook), the
  * default export is a function and the factory completes registration
  * against a recording stub (two registerTool calls naming the subagent
- * and jobs tools, three event handlers), the touched fence-ask and
+ * and jobs tools, four event handlers), the touched fence-ask and
  * workspace-fence modules load standalone with the unit 1-2 surface
  * present (childProvisioningEnv, the forwarding-root mint,
  * inheritedExtraRootsEnvValue, recordParentOwnGrant) plus the unit
@@ -141,6 +141,7 @@ function checkDeepLabel() {
 	const registered = registeredCalls.map((call) => `${call.method}:${call.name ?? "*"}`).sort();
 	const expected = [
 		"on:agent_before_settle",
+		"on:before_agent_start",
 		"on:session_shutdown",
 		"on:session_start",
 		"registerCommand:provider",
@@ -148,7 +149,7 @@ function checkDeepLabel() {
 		"registerTool:subagent",
 	].sort();
 	check(
-		"the factory registers the two tools, the provider command, and the three event handlers",
+		"the factory registers the two tools, the provider command, and the four event handlers",
 		JSON.stringify(registered),
 		JSON.stringify(expected),
 	);

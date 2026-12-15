@@ -245,6 +245,38 @@ The optional `thinkingLevel` key pins the agent's thinking level for every dispa
 
 Project agents override user agents with the same name when `agentScope: "both"`.
 
+## Agent Roster in the Startup Prompt
+
+Every session's startup prompt carries an agent roster generated from the same discovery pass the subagent tool dispatches through, so a session can name every dispatchable agent, its description, and its scope without reading the agents directories. The roster exists to remove directory probing for agent discovery: the agents directories are the derived data's source, and the prompt is its advertisement, regenerated at every session start so the two cannot drift.
+
+The block follows the harness's skills-advertisement shape: an intro line naming the subagent tool, a legend stating the dispatch semantics, and an `<available_agents>` section with one `<agent>` entry per discoverable agent, each carrying `<name>`, `<description>`, and `<scope>`:
+
+```xml
+<available_agents>
+  <agent>
+    <name>scout</name>
+    <description>Fast codebase recon</description>
+    <scope>user</scope>
+  </agent>
+  <agent>
+    <name>reviewer</name>
+    <description>Reviews landed code</description>
+    <scope>project</scope>
+  </agent>
+  <agent>
+    <name>worker</name>
+    <description>General-purpose agent</description>
+    <scope>user+project</scope>
+  </agent>
+</available_agents>
+```
+
+The `<scope>` label is `user`, `project`, or `user+project` for a name defined in both directories. A collision renders one entry labeled `user+project` carrying the user definition's description, because the default dispatch (`agentScope: "user"`) resolves to the user definition; the legend discloses that a dispatch under `"both"` or `"project"` resolves to the project definition and that project agents pass the project-agents trust gate in interactive untrusted projects, while headless sessions dispatch them without confirmation. Names and descriptions render as a single line, XML-escaped, truncated at 200 characters with an ellipsis marker when the frontmatter value runs longer; an agent whose description is empty or whitespace-only still lists (it is dispatchable) with a `(no description)` placeholder.
+
+The roster is computed once per session, on the first run, from a discovery pass over both scopes, and re-computed at every `session_start` (startup, reload, new, resume, fork), so an agent file added or edited mid-session is invisible to the roster until the next session start or `/reload`, the same freshness contract the skills advertisement carries. Dispatch-time discovery is unchanged and still reads the directories fresh on every invocation, so per-dispatch resolution and `/provider` status always reflect the current files; only the prompt advertisement is a per-session snapshot. When discovery finds no agents in either scope, the section is omitted entirely rather than rendered empty.
+
+The section key `agents` in the system-prompt options is owned by this extension; no other extension assigns that key. An extension introducing a custom prompt section of its own should pick a distinct key rather than reuse `agents`.
+
 ## Sample Agents
 
 | Agent | Purpose | Model | Tools |
@@ -275,7 +307,7 @@ Project agents override user agents with the same name when `agentScope: "both"`
 
 - Output truncated to last 10 items in collapsed view (expand to see all)
 - Parallel model-visible output is capped at 50 KB per task; full results remain in tool details (for detached jobs, in the delivered message's entry details)
-- Agents discovered fresh on each invocation (allows editing mid-session)
+- Agents discovered fresh on each invocation (allows editing mid-session); the startup-prompt roster is the one per-session snapshot and refreshes at the next session start (see [Agent Roster in the Startup Prompt](#agent-roster-in-the-startup-prompt))
 - Parallel mode limited to 8 tasks, 4 concurrent
 - Detached jobs survive a reload or a restart-and-resume through the session's jobs ledger (see Detached Dispatch): live jobs are re-adopted, their results deliver across reloads exactly once, and only a truly new session (startup, new, fork) starts with an empty registry and aborts its children. The per-message streaming detail (activity, thinking, usage) is not persisted, so a re-adopted job displays static running state until it settles
 - At most 4 detached jobs run at a time per session; further detach calls are rejected until running jobs finish

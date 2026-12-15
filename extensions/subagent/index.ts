@@ -59,7 +59,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { Container, Markdown, Spacer, Text } from "@earendil-works/pi-tui";
 import { Type } from "typebox";
-import { type AgentConfig, type AgentScope, discoverAgents } from "./agents.ts";
+import { type AgentConfig, type AgentScope, discoverAgents, formatAgentRosterForPrompt } from "./agents.ts";
 import { COMPLETION_FILE_ENV } from "./completion-writer.ts";
 import { releasePromptDir, writePromptToTempFile } from "./prompt-temp.ts";
 import { childProvisioningEnv } from "../fence-ask/ask-wire.ts";
@@ -1463,6 +1463,10 @@ export default function (pi: ExtensionAPI, options: SubagentExtensionOptions = {
 	const jobs = new Map<string, DetachedJob>();
 	let nextJobId = 1;
 	let shuttingDown = false;
+	// The startup-prompt roster memo (undefined = stale, "" = empty roster,
+	// non-empty = the rendered section): one discovery per session, computed
+	// on first need because session_start carries no prompt options.
+	let rosterSection: string | undefined;
 
 	activeJobRegistries.add(jobs);
 
@@ -1812,6 +1816,7 @@ export default function (pi: ExtensionAPI, options: SubagentExtensionOptions = {
 		dispatchState.detachedJobs.length = 0;
 		nextJobId = 1;
 		shuttingDown = false;
+		rosterSection = undefined;
 		// The ledger context retires with the job state it tracks, so a
 		// reused job id in the next session never collides with this
 		// session's in-memory entries; the next dispatch re-derives it,
@@ -1820,6 +1825,20 @@ export default function (pi: ExtensionAPI, options: SubagentExtensionOptions = {
 		if (SESSION_START_READOPT_REASONS.has(event.reason)) {
 			const liveAdopted = readoptDetachedJobs(ctx?.sessionManager?.getSessionFile());
 			if (liveAdopted > 0 && jobsLedgerContext) armJobsWatcher(jobsLedgerContext.path, runJobsWatcherTick);
+		}
+	});
+
+	// The roster rides a keyed custom section rather than the shared
+	// appendSystemPrompt field other writers compose into, and assigns
+	// nothing for an empty roster so the section is omitted the way the
+	// skills block is; each run receives a fresh copy of the base sections,
+	// so the keyed assignment is idempotent across turns.
+	pi.on("before_agent_start", async (event, ctx) => {
+		if (rosterSection === undefined) {
+			rosterSection = formatAgentRosterForPrompt(discoverAgents(ctx.cwd, "both"));
+		}
+		if (rosterSection !== "") {
+			event.systemPromptOptions.sections.agents = rosterSection;
 		}
 	});
 
