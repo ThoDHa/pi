@@ -1916,6 +1916,70 @@ checkContains("the ESC byte renders as its caret spelling", ext69ControlBody, "^
 checkContains("the tab byte renders as its caret spelling", ext69ControlBody, "^I");
 check("the escape helper leaves printable text verbatim", escapeControlBytesForDisplay("rm -rf /tmp/plain"), "rm -rf /tmp/plain");
 
+// EXT-73: the reason head escapes at the same composition point. The
+// candidate and the ask evidence each carrying CR, ESC, and tab compose
+// a body with no raw control byte anywhere, the caret spellings riding
+// the head region, and the printable command field still appending
+// verbatim after the escaped head.
+const ext73ControlCandidate = "/opt/ext73\r-cand\x1b\tate";
+const ext73ControlEvidence = "recursive remove\r-evi\x1b\tdence";
+const ext73ControlHeadBody = composeForwardedAskReason(ext73ControlCandidate, ext73ControlEvidence, "rm -rf /tmp/ext73");
+check("a raw CR byte never reaches the composed head", ext73ControlHeadBody.includes("\r"), false);
+check("a raw ESC byte never reaches the composed head", ext73ControlHeadBody.includes("\x1b"), false);
+check("a raw tab byte never reaches the composed head", ext73ControlHeadBody.includes("\t"), false);
+checkContains("the head renders the candidate's CR caret spelling", ext73ControlHeadBody, "/opt/ext73^M");
+checkContains("the head renders the candidate's ESC caret spelling", ext73ControlHeadBody, "^[");
+checkContains("the head renders the candidate's tab caret spelling", ext73ControlHeadBody, "^I");
+checkContains("the head renders the evidence's caret spellings", ext73ControlHeadBody, "recursive remove^M");
+checkContains("the head renders the evidence's ESC-then-tab caret spellings", ext73ControlHeadBody, "-evi^[^I");
+checkContains("the printable command field appends verbatim after the escaped head", ext73ControlHeadBody, ASK_REASON_COMMAND_LABEL + "rm -rf /tmp/ext73");
+check(
+	"the grammar orders the escaped evidence before the command label",
+	ext73ControlHeadBody.indexOf("recursive remove^M") < ext73ControlHeadBody.indexOf(ASK_REASON_COMMAND_LABEL),
+	true,
+);
+checkContains("a printable candidate and evidence compose verbatim", composeForwardedAskReason("/opt/ext73-printable-candidate", "recursive remove"), "/opt/ext73-printable-candidate: recursive remove");
+
+// The command budget consumes the escaped head's length: the fixture's
+// raw head fits the full command under a budget computed on the raw
+// length, so the elision firing at all proves the budget ran on the
+// escaped head, and the composed body stays within the bound.
+const ext73FatHeadCandidate = "x\r".repeat(1300);
+const ext73FatHeadEvidence = "recursive remove";
+const ext73FatHeadCommand = `rm -rf ${"e".repeat(693)}`;
+const ext73FatHeadBody = composeForwardedAskReason(ext73FatHeadCandidate, ext73FatHeadEvidence, ext73FatHeadCommand);
+check(
+	"the fat-head fixture's raw head would leave room for the full command",
+	ext73FatHeadCommand.length <= MAX_REASON_LENGTH - (ext73FatHeadCandidate.length + 2 + ext73FatHeadEvidence.length) - ASK_REASON_COMMAND_LABEL.length,
+	true,
+);
+check("the fat-head composed body stays within the reason bound", ext73FatHeadBody.length <= MAX_REASON_LENGTH, true);
+check("the fat-head body carries no raw CR byte", ext73FatHeadBody.includes("\r"), false);
+checkContains("the fat-head body renders the head's caret spellings", ext73FatHeadBody, "^M");
+checkContains("the fat-head body elides the command with the explicit marker", ext73FatHeadBody, ASK_REASON_COMMAND_ELIDED);
+check("the fat-head body never carries the full command", ext73FatHeadBody.includes(ext73FatHeadCommand), false);
+
+// EXT-73: the prompt title escapes the registry directory member at
+// the title join; the reason body arrives control-safe from the
+// composer and renders verbatim (no double escape by design).
+const ext73ControlProvenance = { requestId: randomUUID(), childToken: randomUUID(), agentName: "worker-registry", dispatchLabel: "registry label", directory: "/opt/ext73\rdir\x1b" };
+const ext73SafeReason = composeForwardedAskReason("/opt/ext73-printable-candidate", "recursive remove", "rm -rf /tmp/ext73");
+const ext73ControlTitle = askPromptTitle(
+	createForwardedAsk({ ...askFields, requestId: randomUUID(), reason: ext73SafeReason }),
+	ext73ControlProvenance,
+);
+check("a raw CR byte never reaches the prompt title", ext73ControlTitle.includes("\r"), false);
+check("a raw ESC byte never reaches the prompt title", ext73ControlTitle.includes("\x1b"), false);
+checkContains("the prompt title renders the directory's CR caret spelling", ext73ControlTitle, "ext73^Mdir");
+checkContains("the prompt title renders the directory's ESC caret spelling", ext73ControlTitle, "dir^[");
+checkContains("the prompt title renders the control-safe reason verbatim", ext73ControlTitle, ext73SafeReason);
+checkContains("the prompt title still asks for the ruling", ext73ControlTitle, "Allow?");
+const ext73PlainTitle = askPromptTitle(
+	createForwardedAsk({ ...askFields, requestId: randomUUID(), reason: "printable reason" }),
+	{ requestId: randomUUID(), childToken: randomUUID(), agentName: "worker-registry", dispatchLabel: "registry label", directory: "/opt/ext73-printable-dir" },
+);
+checkContains("the prompt title renders a printable directory verbatim", ext73PlainTitle, "/opt/ext73-printable-dir");
+
 // The askBash scope-title surface escapes the command text with the
 // same helper where the askBash lambda feeds it in as the verdict path,
 // so no askBash branch's title renders a raw CR or ESC byte.
@@ -2257,6 +2321,66 @@ resetFenceAskState();
 	if (typeof savedRoot === "string") process.env[CHILD_ASK_ROOT_ENV] = savedRoot;
 	if (typeof savedToken === "string") process.env[CHILD_ASK_TOKEN_ENV] = savedToken;
 	fs.rmSync(proxyRoot, { recursive: true, force: true });
+}
+resetFenceAskState();
+
+// EXT-73: the proxy compose escapes the provenance directory member at
+// the composition join. The grandchild-composed reason tail arrives
+// control-safe and rides verbatim (no double escape, the induction
+// over hops), the parent-minted identity fields stay verbatim (the D2
+// exclusion), and the composed reason stays within the wire bound.
+resetFenceAskState();
+{
+	const savedRoot = process.env[CHILD_ASK_ROOT_ENV];
+	const savedToken = process.env[CHILD_ASK_TOKEN_ENV];
+	const proxyEscRoot = path.join(os.tmpdir(), `fence-ask-suite-proxy-esc-${randomUUID()}`);
+	createForwardingRootDirs(proxyEscRoot);
+	const proxyEscToken = randomUUID();
+	registerLiveChild(proxyEscToken, "proxy-esc-mid", "proxy esc mid dispatch", 145_000);
+	process.env[CHILD_ASK_ROOT_ENV] = proxyEscRoot;
+	process.env[CHILD_ASK_TOKEN_ENV] = proxyEscToken;
+	const proxyEscHandler = childProxyHandler({ pollMs: 10 });
+	const proxyEscPrompt = [];
+	const proxyEscAsk = createForwardedAsk({
+		requestId: randomUUID(),
+		childToken: randomUUID(),
+		agentName: "grandchild-wire",
+		dispatchLabel: "grandchild wire label",
+		toolName: "read",
+		resolvedPath: "/opt/proxy-esc-x",
+		reason: composeForwardedAskReason("/opt/grandchild\r-candidate", "recursive remove"),
+		askedAt: 145_000,
+	});
+	const proxyEscProvenance = {
+		requestId: proxyEscAsk.requestId,
+		childToken: randomUUID(),
+		agentName: "nested-worker",
+		dispatchLabel: "nested dispatch",
+		directory: "/opt/proxy\rdir\x1b",
+	};
+	const proxyEscRuling = proxyEscHandler(proxyEscAsk, proxyEscProvenance);
+	await waitFor(() => requestIdsIn(proxyEscRoot).length === 1);
+	await serveForwardingRootTick({
+		root: proxyEscRoot,
+		handler: async (ask, provenance) => {
+			proxyEscPrompt.push({ ask, provenance });
+			return true;
+		},
+		now: () => 145_100,
+		maxAge: 60_000,
+	});
+	check("the escaping-proxy grant resolves true", await proxyEscRuling, true);
+	const proxyEscReason = proxyEscPrompt[0] ? proxyEscPrompt[0].ask.reason : "";
+	check("a raw CR byte never reaches the composed proxy reason", proxyEscReason.includes("\r"), false);
+	check("a raw ESC byte never reaches the composed proxy reason", proxyEscReason.includes("\x1b"), false);
+	checkContains("the composed proxy reason renders the directory's CR caret spelling", proxyEscReason, "proxy^Mdir");
+	checkContains("the composed proxy reason renders the directory's ESC caret spelling", proxyEscReason, "dir^[");
+	checkContains("the composed proxy reason keeps the grandchild-composed tail verbatim", proxyEscReason, "/opt/grandchild^M-candidate: recursive remove");
+	checkContains("the composed proxy reason keeps the identity fields verbatim", proxyEscReason, "forwarded nested ask from child nested-worker (nested dispatch)");
+	check("the composed proxy reason stays within the reason bound", proxyEscReason.length <= MAX_REASON_LENGTH, true);
+	if (typeof savedRoot === "string") process.env[CHILD_ASK_ROOT_ENV] = savedRoot;
+	if (typeof savedToken === "string") process.env[CHILD_ASK_TOKEN_ENV] = savedToken;
+	fs.rmSync(proxyEscRoot, { recursive: true, force: true });
 }
 resetFenceAskState();
 

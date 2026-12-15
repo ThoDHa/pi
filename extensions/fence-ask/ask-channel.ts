@@ -73,11 +73,16 @@
  *   garbage.
  * - askPromptTitle composes the ctx.ui prompt title from the ask and
  *   the provenance, naming the child, the dispatch label, the resolved
- *   path, and the ask evidence, ending in the Allow? question.
+ *   path, and the ask evidence, ending in the Allow? question; the
+ *   resolved path escapes through escapeControlBytesForDisplay at the
+ *   title join, while the ask reason body arrives control-safe from
+ *   composeForwardedAskReason and is not re-escaped.
  * - composeForwardedAskReason is the pinned reason-body grammar's
  *   single composition point (EXT-69 Part B: candidate, then classes
- *   and scope detail, then the labeled command text), escaping C0
- *   control bytes at that point and middle-eliding an over-bound
+ *   and scope detail, then the labeled command text), escaping the
+ *   head members' and the command text's C0 control bytes at that
+ *   point (the budget arithmetic consumes the escaped head's length)
+ *   and middle-eliding an over-bound
  *   command text with the explicit marker under MAX_REASON_LENGTH;
  *   escapeControlBytesForDisplay is the same control-escape helper the
  *   fence's interactive danger title applies at its own composition
@@ -777,14 +782,15 @@ export function escapeControlBytesForDisplay(text: string): string {
  * grammar (EXT-69 Part B, cross-referenced by EXT-64 and EXT-70): the
  * escaping candidate first, then the ask evidence's classes and scope
  * detail, then the labeled command text as the final field when one
- * exists. The command text's control bytes are escaped at this single
- * composition point, and an over-bound text is middle-elided with the
- * explicit marker, so the composed body stays within MAX_REASON_LENGTH
- * whenever the candidate-and-evidence head leaves room for the label;
- * the bound slices downstream of this point (the flow's write bound
- * and the nested-proxy compose bound) stay no-ops for that flow. A
- * head that alone meets the bound returns unmodified, where the
- * downstream bound slices govern as before.
+ * exists. The head members' and the command text's control bytes are
+ * escaped at this single composition point, the command budget computed
+ * on the escaped head's length, and an over-bound text is middle-elided
+ * with the explicit marker, so the composed body stays within
+ * MAX_REASON_LENGTH whenever the escaped candidate-and-evidence head
+ * leaves room for the label; the bound slices downstream of this point
+ * (the flow's write bound and the nested-proxy compose bound) stay
+ * no-ops for that flow. A head that alone meets the bound returns
+ * unmodified, where the downstream bound slices govern as before.
  *
  * @param candidate The verdict's escaping candidate, the body's lead field.
  * @param askEvidence The ask verdict's policy detail (classes and scope detail).
@@ -792,7 +798,9 @@ export function escapeControlBytesForDisplay(text: string): string {
  * @returns The composed reason body, at most MAX_REASON_LENGTH characters when the head fits.
  */
 export function composeForwardedAskReason(candidate: string, askEvidence: string, commandText?: string): string {
-	const head = `${candidate}: ${askEvidence}`;
+	const safeCandidate = escapeControlBytesForDisplay(candidate);
+	const safeEvidence = escapeControlBytesForDisplay(askEvidence);
+	const head = `${safeCandidate}: ${safeEvidence}`;
 	if (typeof commandText !== "string" || commandText.length === 0) return head;
 	const budget = MAX_REASON_LENGTH - head.length - ASK_REASON_COMMAND_LABEL.length;
 	if (budget <= 0) return head;
@@ -814,5 +822,6 @@ export function composeForwardedAskReason(candidate: string, askEvidence: string
  * shape, ending in the Allow? question.
  */
 export function askPromptTitle(ask: ForwardedAsk, provenance: AskPromptProvenance): string {
-	return `⚠️ ${ask.toolName} outside the allowed scope, requested by child session ${provenance.agentName} (${provenance.dispatchLabel}):\n\n  ${provenance.directory}\n\n${ask.reason}\n\nAllow?`;
+	const safeDirectory = escapeControlBytesForDisplay(provenance.directory);
+	return `⚠️ ${ask.toolName} outside the allowed scope, requested by child session ${provenance.agentName} (${provenance.dispatchLabel}):\n\n  ${safeDirectory}\n\n${ask.reason}\n\nAllow?`;
 }

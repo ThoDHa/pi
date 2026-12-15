@@ -69,6 +69,7 @@ import { currentForwardingRoot } from "./grant-ledger.ts";
 import {
 	childProvisioningFromEnv,
 	createForwardingRootDirs,
+	escapeControlBytesForDisplay,
 	forwardOutOfScopeAsk,
 	serveForwardingRootTick,
 } from "./ask-channel.ts";
@@ -241,7 +242,7 @@ export function childProxyHandler(options?: {
 	const pollMs = options?.pollMs ?? POLL_INTERVAL_MS;
 	const pause = options?.sleep;
 	return async (ask, provenance) => {
-		const composedReason = `forwarded nested ask from child ${provenance.agentName} (${provenance.dispatchLabel}) for ${provenance.directory}: ${ask.reason}`.slice(
+		const composedReason = `forwarded nested ask from child ${provenance.agentName} (${provenance.dispatchLabel}) for ${escapeControlBytesForDisplay(provenance.directory)}: ${ask.reason}`.slice(
 			0,
 			MAX_REASON_LENGTH,
 		);

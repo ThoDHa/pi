@@ -120,28 +120,35 @@ forwarded ask under the forwarding root and polls for a decision:
   resolves without a new prompt; a cap denial judges the child's ask
   cadence, not the directory, and records nothing, so the directory
   stays askable once the cap clears.
-- Command text: a forwarded danger ask's reason body follows a pinned
-  grammar (the shared contract EXT-64 and EXT-70 compose against): the
-  escaping candidate first, then the danger classes and scope detail,
-  then the gated command's text on a labeled `Command:` line as the
-  final field. The command text's C0 control bytes and ESC render as
-  visible caret notation (`^M`, `^[`) at the single composition point,
-  so terminal line-rewrite bytes cannot spoof the evidence the user
-  rules on; an over-bound command text is middle-elided with an
-  explicit `[command text elided]` marker (the command name and flags
-  lead the head, trailing operands keep the tail, the marker labels
-  the evidence partial), and the composed body stays within the
-  4096-character reason bound whenever the head leaves room for the
-  label (a head that alone meets the bound, or leaves no room for the
-  marker, returns the evidence head unmodified, where the downstream
-  bound slices govern as before). Residuals stated: the nested-proxy
-  compose prepends the middle's own head and tail-slices at the same
-  bound with no marker, so a near-bound nested ask can lose its
-  command-text tail unmarked (the deeper fix belongs to the EXT-64
-  composition work); the escape set is exactly C0 plus ESC, so
-  Unicode bidi control characters pass verbatim (the TUI's actual
-  bidi rendering is unverified, the gating fact for any future
-  extension of the set).
+- Command text and title surfaces: a forwarded danger ask's reason
+  body follows a pinned grammar (the shared contract EXT-64 and EXT-70
+  compose against): the escaping candidate first, then the danger
+  classes and scope detail, then the gated command's text on a labeled
+  `Command:` line as the final field. The reason head members' (the
+  candidate and the ask evidence) and the command text's C0 control
+  bytes and ESC render as visible caret notation (`^M`, `^[`) at the
+  single composition point, the command budget computed on the escaped
+  head's length, so terminal line-rewrite bytes cannot spoof the
+  evidence the user rules on; the same helper covers the interactive
+  ruling surfaces: the scope ask title's path and detail members, the
+  danger title's detail member, the forwarded ask prompt title's
+  registry directory, and the nested-proxy compose's directory member,
+  while deny and block refusal reasons stay raw model-facing text and
+  the grant ledger keys from the raw candidate bytes; an over-bound
+  command text is middle-elided with an explicit `[command text
+  elided]` marker (the command name and flags lead the head, trailing
+  operands keep the tail, the marker labels the evidence partial), and
+  the composed body stays within the 4096-character reason bound
+  whenever the escaped head leaves room for the label (a head that
+  alone meets the bound, or leaves no room for the marker, returns the
+  evidence head unmodified, where the downstream bound slices govern as
+  before). Residuals stated: the nested-proxy compose prepends the
+  middle's own head and tail-slices at the same bound with no marker,
+  so a near-bound nested ask can lose its command-text tail unmarked
+  (the deeper fix belongs to the EXT-64 composition work); the escape
+  set is exactly C0 plus ESC, so Unicode bidi control characters pass
+  verbatim (the TUI's actual bidi rendering is unverified, the gating
+  fact for any future extension of the set).
 - Nested dispatch: a child that dispatches its own children mints and
   serves its own root and proxies unresolved grandchild asks up through
   its own token; the grandchild's identity rides the reason field as

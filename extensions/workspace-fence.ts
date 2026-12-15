@@ -1587,10 +1587,16 @@ const HEADLESS_REMEDY =
  * The ctx.ui.select title for an out-of-scope call (the select shape
  * the retired permission-gate carried). The operand is quoted so typo
  * artifacts like a trailing
- * colon read as part of the path, never as sentence punctuation.
+ * colon read as part of the path, never as sentence punctuation. The
+ * path and detail members escape through escapeControlBytesForDisplay
+ * at this composition join, so a model-authored CR or ESC byte cannot
+ * spoof the ruling dialog (the askBash lambda's pre-escaped path
+ * member passes through inertly; caret spellings are printable).
  */
 function scopeAskTitle(toolName: string, verdict: ScopeVerdict): string {
-	return `⚠️ ${toolName} outside the allowed scope:\n\n  "${verdict.path}"\n\n${verdict.detail}\n\nAllow?`;
+	const safePath = escapeControlBytesForDisplay(verdict.path);
+	const safeDetail = escapeControlBytesForDisplay(verdict.detail);
+	return `⚠️ ${toolName} outside the allowed scope:\n\n  "${safePath}"\n\n${safeDetail}\n\nAllow?`;
 }
 
 /**
@@ -2010,9 +2016,12 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 			return { action: "block", reason: `${denyReason}${HEADLESS_REMEDY}` };
 		}
 		if (call.approved === undefined) {
+			// The title escapes both members through the display helper:
+			// the command text, and the composed detail whose scope half
+			// embeds the raw canonical candidate.
 			return {
 				action: "ask",
-				title: `⚠️ Dangerous bash command:\n\n  ${escapeControlBytesForDisplay(commandText)}\n\n${detail}\n\nAllow?`,
+				title: `⚠️ Dangerous bash command:\n\n  ${escapeControlBytesForDisplay(commandText)}\n\n${escapeControlBytesForDisplay(detail)}\n\nAllow?`,
 				denyReason,
 				grantCandidate: candidate,
 			};

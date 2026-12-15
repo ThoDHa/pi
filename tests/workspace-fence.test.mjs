@@ -1521,6 +1521,63 @@ try {
 	check("an out-of-scope colon-suffixed operand asks under UI", colonAsk.action, "ask");
 	checkContains("the ask title quotes the colon-suffixed operand", colonAsk.title, `"${colonDir}"`);
 
+	// EXT-73: every scopeAskTitle member escapes at the composition
+	// join, driven through the real decider. The path-tool arm carries
+	// both byte classes (no bash lexer sits between the input and the
+	// verdict here); the deny reason keeps the raw byte (the D1
+	// boundary: deny and block reasons are model-facing refusal text,
+	// not a user ruling surface), and the grant candidate stays
+	// raw-keyed for the ledger.
+	const controlAsk = gate({ input: { path: "/etc/ext73\r-cr\x1b-esc" } });
+	check("an out-of-scope control-bearing operand asks under UI", controlAsk.action, "ask");
+	check("a raw CR byte never reaches the ask title", controlAsk.title.includes("\r"), false);
+	check("a raw ESC byte never reaches the ask title", controlAsk.title.includes("\x1b"), false);
+	checkContains("the ask title renders the CR caret spelling", controlAsk.title, "^M");
+	checkContains("the ask title renders the ESC caret spelling", controlAsk.title, "^[");
+	checkContains("the ask title keeps the tool name", controlAsk.title, "read");
+	checkContains("the ask title keeps the denial policy clause", controlAsk.title, "resolves outside");
+	checkContains("the ask title ends in the prompt", controlAsk.title, "Allow?");
+	check("the deny reason keeps the raw CR byte (model-facing refusal text, the D1 boundary)", controlAsk.denyReason.includes("\r"), true);
+	check("the grant candidate keeps the raw CR byte (the grant ledger keys from raw bytes)", controlAsk.grantCandidate.includes("\r"), true);
+	checkContains("an ordinary out-of-scope operand's ask title renders verbatim", gate({ input: { path: "/etc/ext73-printable" } }).title, '"/etc/ext73-printable"');
+
+	// The bash operand arm drives an ESC-bearing out-of-scope operand
+	// through the real scan (the bash lexer carries ESC inside quoted
+	// operands; CR and tab are lexer separators and never enter a
+	// verdict), asserting the same title coverage through
+	// firstBashScopeAsk's verdict shape.
+	const bashControlAsk = await decideBashToolCall({
+		toolName: "bash",
+		input: { command: 'cat "/etc/ext73\x1b-operand"' },
+		sessionCwd: cwdDir,
+		allowedRoots: customRoots,
+		hasUI: true,
+		seal: { degraded: false, reasons: [] },
+	});
+	check("an ESC-bearing bash operand scope ask asks under UI", bashControlAsk.action, "ask");
+	check("a raw ESC byte never reaches the bash operand ask title", bashControlAsk.title.includes("\x1b"), false);
+	checkContains("the bash operand ask title renders the ESC caret spelling", bashControlAsk.title, "^[");
+	checkContains("the bash operand ask title keeps the printable operand", bashControlAsk.title, "/etc/ext73");
+	checkContains("the bash operand ask title ends in the prompt", bashControlAsk.title, "Allow?");
+	check("the bash operand grant candidate keeps the raw ESC byte", bashControlAsk.grantCandidate.includes("\x1b"), true);
+
+	// The bash floor arm drives a colon-leading git magic-pathspec word
+	// carrying ESC through the real scan: the model-authored word rides
+	// the floor detail, and the title escapes it at the same join.
+	const magicControlAsk = await decideBashToolCall({
+		toolName: "bash",
+		input: { command: "git add :\x1bmagic" },
+		sessionCwd: cwdDir,
+		allowedRoots: customRoots,
+		hasUI: true,
+		seal: { degraded: false, reasons: [] },
+	});
+	check("an ESC-bearing git magic-pathspec floor ask asks under UI", magicControlAsk.action, "ask");
+	check("a raw ESC byte never reaches the magic-pathspec ask title", magicControlAsk.title.includes("\x1b"), false);
+	checkContains("the magic-pathspec ask title renders the ESC caret spelling", magicControlAsk.title, "^[");
+	checkContains("the magic-pathspec ask title keeps the floor detail text", magicControlAsk.title, "colon-leading magic pathspec");
+	checkContains("the magic-pathspec ask title ends in the prompt", magicControlAsk.title, "Allow?");
+
 	const grepOutside = gate({ toolName: "grep", input: { pattern: "x", path: outsideDir, glob: "*.txt" } });
 	check("grep with an out-of-scope path asks regardless of glob metadata", grepOutside.action, "ask");
 
@@ -4307,6 +4364,27 @@ try {
 		check("the composed headless block carries the candidate for the forward branch", composedHeadless.grantCandidate, "/etc/ext52-probe");
 		checkContains("the composed headless evidence names the danger class first", composedHeadless.askEvidence ?? "", "a recursive remove");
 		checkContains("the composed headless evidence names the scope evidence", composedHeadless.askEvidence ?? "", "/etc/ext52-probe");
+	}
+
+	// EXT-73: the danger title escapes its detail member (the scope
+	// evidence half embeds the raw canonical candidate) beside the
+	// already-escaped command-text member, through the real gate. The
+	// headless forward shape passes the decision data unchanged: the
+	// escape lands at the composer (the D2 altitude), so the evidence
+	// and candidate here carry the raw byte and no caret spellings.
+	{
+		const dangerControlAsk = await realBashGate({ input: { command: 'rm -rf "/etc/ext73\x1b-operand"' } });
+		check("the danger ask for an ESC-bearing operand asks under UI", dangerControlAsk.action, "ask");
+		check("a raw ESC byte never reaches the danger ask title", dangerControlAsk.title.includes("\x1b"), false);
+		checkContains("the danger ask title renders the ESC caret spelling", dangerControlAsk.title, "^[");
+		checkContains("the danger ask title names the danger class verbatim", dangerControlAsk.title, "a recursive remove");
+		checkContains("the danger ask title ends in the prompt", dangerControlAsk.title, "Allow?");
+		const dangerControlHeadless = await realBashGate({ input: { command: 'rm -rf "/etc/ext73\x1b-operand"' }, hasUI: false });
+		check("the danger headless block carries the forward data", dangerControlHeadless.action, "block");
+		check("the headless ask evidence keeps the raw ESC byte (the escape lands at the composer)", dangerControlHeadless.askEvidence.includes("\x1b"), true);
+		check("the headless ask evidence carries no caret spellings", dangerControlHeadless.askEvidence.includes("^\["), false);
+		check("the headless command text keeps the raw ESC byte unchanged", dangerControlHeadless.commandText.includes("\x1b"), true);
+		check("the headless grant candidate keeps the raw ESC byte", dangerControlHeadless.grantCandidate.includes("\x1b"), true);
 	}
 
 	// EXT-69-1: the composed ask survives the quoted operand. A quoted
