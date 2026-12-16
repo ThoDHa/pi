@@ -181,6 +181,8 @@ import {
 	servingMaxAgeMs,
 	stopForwardingServer,
 } from "../extensions/fence-ask/serve.ts";
+import { resolveRulingSurface } from "../extensions/fence-ask/index.ts";
+import { FENCE_POSTURE_ENV, resetSessionFencePosture, seedSessionFencePosture } from "../extensions/fence-ask/posture.ts";
 import {
 	ASK_LOG_FILE_NAME,
 	FENCE_ASK_LOG_ENV,
@@ -3539,6 +3541,143 @@ try {
 	resetFenceAskState();
 }
 
+resetFenceAskState();
+
+// --- PI-7: the UI ruling branch pends while the parent is disarmed ---
+// The entry's role selection gains the posture guard: the UI branch
+// returns null while the converged session posture is disarmed, so a
+// forwarded ask from an armed child pends with no prompt, no decision
+// write, and no grant or deny memory, the next tick after re-arm
+// prompts it, and the staleness bound still evicts what outlives the
+// off window (the asking child failing closed on its own wait bound
+// with the honest no-authority reason). The proxy role stays first
+// for provisioned processes (the pend happens at the top's UI
+// branch), and the headless null stays last.
+resetSessionFencePosture();
+{
+	const pi7UiCtx = {
+		hasUI: true,
+		ui: {
+			select: async (title, choices) => {
+				promptLog.push({ title, choices });
+				return "Yes";
+			},
+		},
+	};
+	check("an armed top's UI branch resolves the select ruling surface", typeof resolveRulingSurface(pi7UiCtx), "function");
+	seedSessionFencePosture(true);
+	check("a disarmed top's UI branch resolves null (the pend guard)", resolveRulingSurface(pi7UiCtx), null);
+	resetSessionFencePosture();
+	check("a headless top's branch resolves null while armed", resolveRulingSurface({ hasUI: false, ui: pi7UiCtx.ui }), null);
+	const savedPi7Root = process.env[CHILD_ASK_ROOT_ENV];
+	const savedPi7Token = process.env[CHILD_ASK_TOKEN_ENV];
+	const pi7MiddleRoot = ensureForwardingRoot("pi7-middle-suite", randomUUID());
+	process.env[CHILD_ASK_ROOT_ENV] = pi7MiddleRoot;
+	process.env[CHILD_ASK_TOKEN_ENV] = randomUUID();
+	seedSessionFencePosture(true);
+	try {
+		const middleSurface = resolveRulingSurface({
+			hasUI: true,
+			ui: {
+				select: async () => {
+					throw new Error("a provisioned middle must not prompt");
+				},
+			},
+		});
+		check("a provisioned middle keeps the proxy role even while disarmed", typeof middleSurface, "function");
+	} finally {
+		if (typeof savedPi7Root === "string") process.env[CHILD_ASK_ROOT_ENV] = savedPi7Root;
+		else delete process.env[CHILD_ASK_ROOT_ENV];
+		if (typeof savedPi7Token === "string") process.env[CHILD_ASK_TOKEN_ENV] = savedPi7Token;
+		else delete process.env[CHILD_ASK_TOKEN_ENV];
+		fs.rmSync(pi7MiddleRoot, { recursive: true, force: true });
+		resetSessionFencePosture();
+	}
+}
+resetFenceAskState();
+{
+	// the disarmed guard pends an outstanding ask end to end through
+	// the serving tick, and re-arm prompts it on the next tick
+	const pendUiCtx = {
+		hasUI: true,
+		ui: {
+			select: async (title, choices) => {
+				promptLog.push({ title, choices });
+				return "Yes";
+			},
+		},
+	};
+	const pendToken = randomUUID();
+	const pendGrants = [];
+	registerLiveChild(pendToken, "pi7-pend-worker", "pi7 pend dispatch", 200_000);
+	seedSessionFencePosture(true);
+	const pendFlow = forwardOutOfScopeAsk({
+		root: tickRoot,
+		childToken: pendToken,
+		toolName: "read",
+		directory: "/opt/pi7-pend",
+		reason: "pi7 pend ask",
+		identityAgentName: "pid-pi7",
+		identityDispatchLabel: "pi7",
+		waitMs: 20_000,
+		pollMs: 10,
+		onGrant: (granted) => pendGrants.push(granted),
+	});
+	await waitFor(() => requestIdsIn(tickRoot).length === 1);
+	await runTick({ handler: resolveRulingSurface(pendUiCtx), now: () => 200_100 });
+	check("the disarmed guard's tick prompts nothing", promptLog.length, 0);
+	check("the pended ask stays outstanding", requestIdsIn(tickRoot).length, 1);
+	check("the pended ask holds its ledger slot", pendingRequestLocation(requestIdsIn(tickRoot)[0]) !== null, true);
+	check("the pend records no grant for the asking child", pendGrants.length, 0);
+	check("the pend records no grant memory", hasGrantForChild(pendToken, "/opt/pi7-pend"), false);
+	check("the pend records no deny memory", getFenceAskState().sessionWideDenied.has("/opt/pi7-pend"), false);
+	resetSessionFencePosture();
+	await runTick({ handler: resolveRulingSurface(pendUiCtx), now: () => 200_200 });
+	check("the re-armed tick prompts the pended ask once", promptLog.length, 1);
+	const pendOutcome = await pendFlow;
+	check("the re-armed tick resolves the pended ask applied", pendOutcome.status, "applied");
+	check("the re-arm grant reaches the asking child", pendGrants.join(","), "/opt/pi7-pend");
+	promptLog.length = 0;
+}
+resetFenceAskState();
+{
+	// a pended ask outliving the off window: the staleness bound evicts
+	// it and the asking child fails closed on its own wait bound with
+	// the honest no-authority reason
+	const zombieUiCtx = {
+		hasUI: true,
+		ui: {
+			select: async () => {
+				throw new Error("the evicted ask must never prompt");
+			},
+		},
+	};
+	const zombieToken = randomUUID();
+	registerLiveChild(zombieToken, "pi7-zombie-worker", "pi7 zombie dispatch", 300_000);
+	seedSessionFencePosture(true);
+	const zombieFlow = forwardOutOfScopeAsk({
+		root: tickRoot,
+		childToken: zombieToken,
+		toolName: "read",
+		directory: "/opt/pi7-zombie",
+		reason: "pi7 zombie ask",
+		identityAgentName: "pid-pi7z",
+		identityDispatchLabel: "pi7",
+		waitMs: 300,
+		pollMs: 10,
+	});
+	await waitFor(() => requestIdsIn(tickRoot).length === 1);
+	await runTick({ handler: resolveRulingSurface(zombieUiCtx), now: () => 300_100 });
+	check("the off-window tick pends the ask", requestIdsIn(tickRoot).length, 1);
+	const zombieOutcome = await zombieFlow;
+	check("the asking child fails closed on its own wait bound", zombieOutcome.status, "timeout");
+	checkContains("the timeout reason names the no-authority fail-closed posture", zombieOutcome.blockReason, "no authority ruled");
+	await runTick({ handler: resolveRulingSurface(zombieUiCtx), now: () => 301_600 });
+	check("the staleness bound evicts the pended ask past the off window", requestIdsIn(tickRoot).length, 0);
+	check("the eviction records no deny memory", getFenceAskState().sessionWideDenied.has("/opt/pi7-zombie"), false);
+	resetSessionFencePosture();
+	promptLog.length = 0;
+}
 resetFenceAskState();
 
 // ---------------------------------------------------------------------

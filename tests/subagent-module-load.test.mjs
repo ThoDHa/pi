@@ -286,6 +286,42 @@ try {
 }
 check("the two-hop inheritance chain composes through the real spawn feed", hopThrew, null);
 
+// --- PI-7: the propagated fence posture ------------------------------
+// The spawn site stamps the parent's current fence posture into every
+// child env beside the provisioning fragment and the composed extra
+// roots: the posture leaf (extensions/fence-ask/posture.ts) loads
+// standalone with the PISCOPE_FENCE_POSTURE contract (exact off
+// disarms, everything else arms), the converged posture drives the
+// stamp for both states, the stamp overwrites an inherited stale
+// value (a nested dispatch's grandchild must never inherit a leaked
+// posture), and the spawn site composes the fragment into the
+// childEnv literal (the source pin drives the exact spread the child
+// spawn runs).
+const posture = await import("../extensions/fence-ask/posture.ts");
+check("the posture leaf loads standalone", typeof posture.childPostureEnvFragment, "function");
+check("the posture leaf carries the machine env key", posture.FENCE_POSTURE_ENV, "PISCOPE_FENCE_POSTURE");
+check("an exact off inherited value disarms", posture.inheritedPostureDisarms({ [posture.FENCE_POSTURE_ENV]: "off" }), true);
+check("an on inherited value arms", posture.inheritedPostureDisarms({ [posture.FENCE_POSTURE_ENV]: "on" }), false);
+check("an absent inherited value arms", posture.inheritedPostureDisarms({}), false);
+check("a garbage inherited value arms (fail-closed codec)", posture.inheritedPostureDisarms({ [posture.FENCE_POSTURE_ENV]: "OFF" }), false);
+posture.resetSessionFencePosture();
+check("the armed converged posture stamps on", posture.buildChildPostureEnvValue(), "on");
+posture.seedSessionFencePosture(true);
+check("the disarmed converged posture stamps off", posture.buildChildPostureEnvValue(), "off");
+const savedPostureEnv = process.env[posture.FENCE_POSTURE_ENV];
+process.env[posture.FENCE_POSTURE_ENV] = "off";
+posture.resetSessionFencePosture();
+const stampedChildEnv = { ...process.env, ...posture.childPostureEnvFragment() };
+check("the stamp overwrites an inherited stale posture value", stampedChildEnv[posture.FENCE_POSTURE_ENV], "on");
+if (savedPostureEnv === undefined) delete process.env[posture.FENCE_POSTURE_ENV];
+else process.env[posture.FENCE_POSTURE_ENV] = savedPostureEnv;
+posture.resetSessionFencePosture();
+checkContains(
+	"the spawn site composes the posture fragment into the child env literal",
+	spawnSiteSource,
+	"...childPostureEnvFragment(),",
+);
+
 const passed = total - failed;
 console.log(`\n${passed}/${total} passed, ${failed} failed`);
 if (failed > 0) process.exitCode = 1;

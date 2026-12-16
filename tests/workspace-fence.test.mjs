@@ -183,6 +183,7 @@ import { appliedSelfGrants, inheritedExtraRootsEnvValue, parentGrantedDirectorie
 import { ASK_WAIT_ENV, CHILD_ASK_ROOT_ENV, CHILD_ASK_TOKEN_ENV, MAX_PATH_LENGTH, MAX_REASON_LENGTH } from "../extensions/fence-ask/ask-wire.ts";
 import { FENCE_ASK_LOG_ENV, pinAskLogPath, resetAskLogPath } from "../extensions/fence-ask/ask-log.ts";
 import { ASK_REASON_COMMAND_LABEL, composeForwardedAskReason, createForwardingRootDirs, deleteAskFile, requestIdsIn, serveForwardingRootTick } from "../extensions/fence-ask/ask-channel.ts";
+import { FENCE_POSTURE_ENV, buildChildPostureEnvValue, childPostureEnvFragment, inheritedPostureDisarms, resetSessionFencePosture, seedSessionFencePosture, sessionFencePostureDisarmed, setSessionFencePosture } from "../extensions/fence-ask/posture.ts";
 import {
 	BASH_PARSER_INIT_TIMEOUT_MS,
 	loadBashParser,
@@ -3401,6 +3402,141 @@ try {
 	checkContains("the launch-disabled status reports disarmed", flooredStatus.notifications[0]?.message ?? "", "disarmed for this session");
 	checkContains("the launch-disabled status names the launch posture", flooredStatus.notifications[0]?.message ?? "", "FENCE_DISABLE set");
 	checkContains("the launch-disabled status names both policies", flooredStatus.notifications[0]?.message ?? "", "both policies");
+
+	// --- PI-7: the propagated fence posture ------------------------------
+	// The /fence runtime posture crosses the dispatch boundary. The leaf
+	// (extensions/fence-ask/posture.ts) carries the PISCOPE_FENCE_POSTURE
+	// env contract (the exact value off disarms; on, absent, empty, or
+	// any garbage value arms, fail-closed toward the conservative
+	// posture) and the globalThis-converged session posture (seed,
+	// mutate, read, reset) the factory seeds at registration from the
+	// launch floor or the inherited stamp. FENCE_DISABLE stays the
+	// launch floor and beats the stamp; the stamp alone is a re-armable
+	// initial state (/fence on works), the /fence off notify discloses
+	// the posture's reach over dispatched children, and a runtime
+	// replacement re-seeds from the launch-or-inherited posture, never
+	// from the first factory's toggled state.
+	resetSessionFencePosture();
+	check("the posture env key is the PISCOPE machine key", FENCE_POSTURE_ENV, "PISCOPE_FENCE_POSTURE");
+	seedSessionFencePosture(true);
+	check("the leaf's read observes a disarmed seed", sessionFencePostureDisarmed(), true);
+	setSessionFencePosture(false);
+	check("the leaf's mutate re-arms the converged posture", sessionFencePostureDisarmed(), false);
+	setSessionFencePosture(true);
+	check("the leaf's mutate disarms the converged posture", sessionFencePostureDisarmed(), true);
+	resetSessionFencePosture();
+	check("the leaf's reset returns the armed default", sessionFencePostureDisarmed(), false);
+	check("an exact off inherited value disarms", inheritedPostureDisarms({ [FENCE_POSTURE_ENV]: "off" }), true);
+	check("an on inherited value arms", inheritedPostureDisarms({ [FENCE_POSTURE_ENV]: "on" }), false);
+	check("an absent inherited value arms", inheritedPostureDisarms({}), false);
+	check("an empty inherited value arms", inheritedPostureDisarms({ [FENCE_POSTURE_ENV]: "" }), false);
+	check("a wrong-case inherited value arms (exact-match codec)", inheritedPostureDisarms({ [FENCE_POSTURE_ENV]: "OFF" }), false);
+	check("an adversarial garbage inherited value arms", inheritedPostureDisarms({ [FENCE_POSTURE_ENV]: "disabled" }), false);
+	check("the armed posture stamps on", buildChildPostureEnvValue(), "on");
+	seedSessionFencePosture(true);
+	check("the disarmed posture stamps off", buildChildPostureEnvValue(), "off");
+	check(
+		"the child fragment carries the off stamp under the machine key",
+		JSON.stringify(childPostureEnvFragment()),
+		JSON.stringify({ [FENCE_POSTURE_ENV]: "off" }),
+	);
+	resetSessionFencePosture();
+	check("the armed posture stamps on again after reset", buildChildPostureEnvValue(), "on");
+	const runFactoryCommand = async (factory, arg, out) => {
+		const command = factory.commands[0]?.options?.handler;
+		if (typeof command === "function") await command(arg, out.ctx);
+	};
+	process.env[FENCE_POSTURE_ENV] = "off";
+	const stampedOff = recordingPi();
+	delete process.env[FENCE_POSTURE_ENV];
+	check(
+		"the stamped-off factory registers the disarmed handler (an out-of-scope read passes)",
+		await stampedOff.handlers[0].handler({ toolName: "read", input: { path: "/etc/passwd" } }, ctxNotifying(false).ctx),
+		undefined,
+	);
+	check(
+		"the stamped-off handler passes an out-of-scope bash call",
+		await stampedOff.handlers[0].handler({ toolName: "bash", input: { command: "cat /etc/passwd" } }, ctxNotifying(false).ctx),
+		undefined,
+	);
+	check(
+		"the stamped-off handler passes a danger-class bash call (the stamp disarms both policies)",
+		await stampedOff.handlers[0].handler({ toolName: "bash", input: { command: "rm -rf /etc" } }, ctxNotifying(false).ctx),
+		undefined,
+	);
+	const stampedOffStatus = ctxNotifying();
+	await runFactoryCommand(stampedOff, "status", stampedOffStatus);
+	checkContains("the stamped-off status reports disarmed", stampedOffStatus.notifications[0]?.message ?? "", "disarmed for this session");
+	checkContains("the stamped-off status names the inherited posture key", stampedOffStatus.notifications[0]?.message ?? "", "PISCOPE_FENCE_POSTURE");
+	checkContains("the stamped-off status names the re-arm remedy", stampedOffStatus.notifications[0]?.message ?? "", "/fence on");
+	const stampedOffOn = ctxNotifying();
+	await runFactoryCommand(stampedOff, "on", stampedOffOn);
+	checkContains("the stamped-off session re-arms through /fence on", stampedOffOn.notifications[0]?.message ?? "", "armed for this session");
+	const stampedRearmedBlock = await stampedOff.handlers[0].handler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		{ cwd: cwdDir, hasUI: false, ui: { select: async () => "Yes" } },
+	);
+	check(
+		"the re-armed stamped session blocks again (the stamp is an initial state, not a floor)",
+		stampedRearmedBlock && stampedRearmedBlock.block,
+		true,
+	);
+	const offDisclosure = ctxNotifying();
+	await runFactoryCommand(stampedOff, "off", offDisclosure);
+	checkContains("the off notify discloses the child-propagation reach", offDisclosure.notifications[0]?.message ?? "", "children dispatched while off start disarmed");
+	checkContains("the off notify discloses the pended forwarded asks", offDisclosure.notifications[0]?.message ?? "", "pend");
+	process.env[FENCE_POSTURE_ENV] = "on";
+	const stampedOnFactory = recordingPi();
+	delete process.env[FENCE_POSTURE_ENV];
+	const stampedOnBlock = await stampedOnFactory.handlers[0].handler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		{ cwd: cwdDir, hasUI: false, ui: { select: async () => "Yes" } },
+	);
+	check("an on stamp arms the factory (headless block returns)", stampedOnBlock && stampedOnBlock.block, true);
+	process.env[FENCE_POSTURE_ENV] = "garbage";
+	const stampedGarbage = recordingPi();
+	delete process.env[FENCE_POSTURE_ENV];
+	const stampedGarbageBlock = await stampedGarbage.handlers[0].handler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		{ cwd: cwdDir, hasUI: false, ui: { select: async () => "Yes" } },
+	);
+	check("a garbage stamp arms the factory (fail-closed codec)", stampedGarbageBlock && stampedGarbageBlock.block, true);
+	process.env[FENCE_DISABLE_ENV] = "1";
+	process.env[FENCE_POSTURE_ENV] = "on";
+	const flooredStamped = recordingPi();
+	delete process.env[FENCE_DISABLE_ENV];
+	delete process.env[FENCE_POSTURE_ENV];
+	const flooredStampedPass = await flooredStamped.handlers[0].handler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		ctxNotifying(false).ctx,
+	);
+	check("a floored launch with an on stamp disarms the handler (the floor beats the stamp)", flooredStampedPass, undefined);
+	const flooredStampedOn = ctxNotifying();
+	await runFactoryCommand(flooredStamped, "on", flooredStampedOn);
+	checkContains("the floored on refusal holds even with a posture-on stamp", flooredStampedOn.notifications[0]?.message ?? "", "FENCE_DISABLE");
+	check("the floored stamped on refusal is a warning", flooredStampedOn.notifications[0]?.level, "warning");
+	const toggledFirst = recordingPi();
+	await runFactoryCommand(toggledFirst, "off", ctxNotifying(false));
+	const toggledDisarmed = await toggledFirst.handlers[0].handler(
+		{ toolName: "read", input: { path: "/etc/passwd" } },
+		ctxNotifying(false).ctx,
+	);
+	check("the toggled factory's handler passes after /fence off", toggledDisarmed, undefined);
+	process.env[FENCE_POSTURE_ENV] = "off";
+	const replacementStamped = recordingPi();
+	delete process.env[FENCE_POSTURE_ENV];
+	const replacementStatus = ctxNotifying();
+	await runFactoryCommand(replacementStamped, "status", replacementStatus);
+	checkContains("a runtime replacement under a stamp re-seeds disarmed", replacementStatus.notifications[0]?.message ?? "", "disarmed for this session");
+	checkContains(
+		"the replacement's disarmed status names the inherited stamp, not the first factory's toggle",
+		replacementStatus.notifications[0]?.message ?? "",
+		"PISCOPE_FENCE_POSTURE",
+	);
+	const replacementRearm = ctxNotifying();
+	await runFactoryCommand(replacementStamped, "on", replacementRearm);
+	checkContains("the stamped replacement re-arms through /fence on (the stamp is not a floor)", replacementRearm.notifications[0]?.message ?? "", "armed for this session");
+	resetSessionFencePosture();
 
 	// --- PISCOPE-2-2: the AST detection layer swap -----------------------
 	// Pins for the tree-sitter detection layer behind the unchanged
