@@ -1593,16 +1593,18 @@ const HEADLESS_REMEDY =
 
 /**
  * The ctx.ui.select title for an out-of-scope call (the select shape
- * the retired permission-gate carried). The operand is quoted so typo
- * artifacts like a trailing
+ * the retired permission-gate carried). The member quotes the display
+ * path: the verdict's own path (the canonical operand, the path tools'
+ * shape) or the caller's display member (the bash gate's trigger
+ * segment). The member is quoted so typo artifacts like a trailing
  * colon read as part of the path, never as sentence punctuation. The
  * path and detail members escape through escapeControlBytesForDisplay
  * at this composition join, so a model-authored CR or ESC byte cannot
  * spoof the ruling dialog (the askBash lambda's pre-escaped path
  * member passes through inertly; caret spellings are printable).
  */
-function scopeAskTitle(toolName: string, verdict: ScopeVerdict): string {
-	const safePath = escapeControlBytesForDisplay(verdict.path);
+function scopeAskTitle(toolName: string, verdict: ScopeVerdict, displayPath?: string): string {
+	const safePath = escapeControlBytesForDisplay(displayPath ?? verdict.path);
 	const safeDetail = escapeControlBytesForDisplay(verdict.detail);
 	return `⚠️ ${toolName} outside the allowed scope:\n\n  "${safePath}"\n\n${safeDetail}\n\nAllow?`;
 }
@@ -1623,6 +1625,7 @@ function assembleGateDecision(
 	verdict: ScopeVerdict,
 	hasUI: boolean,
 	approved?: boolean,
+	displayPath?: string,
 ): PathGateDecision {
 	const denyReason = scopeDenyReason(toolName, verdict);
 	if (!hasUI) {
@@ -1636,7 +1639,7 @@ function assembleGateDecision(
 	if (approved === undefined) {
 		return {
 			action: "ask",
-			title: scopeAskTitle(toolName, verdict),
+			title: scopeAskTitle(toolName, verdict, displayPath),
 			denyReason,
 			grantCandidate: verdict.escapingCandidate,
 		};
@@ -1837,15 +1840,22 @@ export interface BashGateCall {
  * operands and then the outer operands, the identical walk the plain
  * decision path runs, so the composed ask and the ungated path can
  * never diverge on which operand asks first or on the escaping
- * candidate the grant ledger keys from.
+ * candidate the grant ledger keys from. Beside the verdict it resolves
+ * the winner's trigger segment (the bounded site's feed for a site's
+ * inner operand, the walk's operandSegments entry for an outer
+ * operand), the exact unchained text the ask title displays; an absent
+ * provenance record (a scan injection without the new fields) reads as
+ * the full command text, the fail-safe fallback.
  */
 function firstBashScopeAsk(
 	scan: BashScanResult,
 	call: BashGateCall,
 	home: string,
 	seal: SealState,
-): ScopeVerdict | null {
+	commandText: string,
+): { verdict: ScopeVerdict; segment: string } | null {
 	const operandPositions = scan.operandPositions ?? {};
+	const operandSegments = scan.operandSegments ?? {};
 	for (const site of scan.boundedSubstitutions ?? []) {
 		const sitePositions = site.operandPositions ?? {};
 		for (const operand of site.operands) {
@@ -1857,7 +1867,7 @@ function firstBashScopeAsk(
 				seal,
 				sitePositions[operand] ?? "a command argument",
 			);
-			if (innerVerdict.scope === "ask") return innerVerdict;
+			if (innerVerdict.scope === "ask") return { verdict: innerVerdict, segment: site.feed ?? commandText };
 		}
 	}
 	for (const operand of scan.operands) {
@@ -1869,7 +1879,7 @@ function firstBashScopeAsk(
 			seal,
 			operandPositions[operand] ?? "a command argument",
 		);
-		if (verdict.scope === "ask") return verdict;
+		if (verdict.scope === "ask") return { verdict, segment: operandSegments[operand] ?? commandText };
 	}
 	return null;
 }
@@ -1935,8 +1945,12 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 	const effectiveGrammarSeal = call.grammarSeal ?? sessionGrammarSealState();
 	const home = call.home ?? os.homedir();
 	const commandText = typeof call.input.command === "string" ? call.input.command : String(call.input.command);
-	const askBash = (detail: string): PathGateDecision =>
-		assembleGateDecision(call.toolName, { path: escapeControlBytesForDisplay(commandText), scope: "ask", detail }, call.hasUI, call.approved);
+	// The ask title's member carries the exact unchained trigger segment
+	// (PI-8): the full command text only when no provenance record exists
+	// (the fail-safe fallback D5 - the seal, unusable-input, and
+	// parser-unavailable asks precede any scan and keep the full text).
+	const askBash = (detail: string, segment: string = commandText): PathGateDecision =>
+		assembleGateDecision(call.toolName, { path: escapeControlBytesForDisplay(segment), scope: "ask", detail }, call.hasUI, call.approved);
 	const sealReasons: string[] = [];
 	let sealLabel = "";
 	if (effectiveSeal.degraded) {
@@ -1965,7 +1979,7 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 		);
 	}
 	if (scan.interposed !== null) {
-		return askBash(`the command routes an executor invocation through ${scan.interposed}, which re-executes its arguments in ways the scan cannot see through; approve interactively or drop the wrapper`);
+		return askBash(`the command routes an executor invocation through ${scan.interposed}, which re-executes its arguments in ways the scan cannot see through; approve interactively or drop the wrapper`, scan.triggerSegments?.interposed);
 	}
 	if (scan.substitution) {
 		const kinds = scan.substitutionKinds ?? [];
@@ -1973,6 +1987,7 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 			(kinds.length > 0
 				? `command carries expansion the scanner cannot see through (${kinds.join(", ")}); the scope pass biases toward asking`
 				: "command carries an expansion whose result the scanner cannot see; the scope pass biases toward asking") + bashDangerClassSuffix(scan),
+			scan.triggerSegments?.substitution,
 		);
 	}
 	if (scan.bail) {
@@ -1985,13 +2000,14 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 			(scan.envVectorPosture === "env spelling"
 				? `command carries ${scan.envVector} in an env spelling, ${vectorText}; approve interactively or drop the spelling`
 				: `command assigns ${scan.envVector}, ${vectorText}; approve interactively or drop the assignment`) + bashDangerClassSuffix(scan),
+			scan.triggerSegments?.envVector,
 		);
 	}
 	if (scan.cdAsk) {
-		return askBash(scan.cdAsk);
+		return askBash(scan.cdAsk, scan.triggerSegments?.cd);
 	}
 	if (scan.gitMagicPathspecAsk) {
-		return askBash(scan.gitMagicPathspecAsk);
+		return askBash(scan.gitMagicPathspecAsk, scan.triggerSegments?.gitMagicPathspec);
 	}
 	// The danger branch (EXT-52-2, the consolidation): one composed ask
 	// per call carrying the danger class and the scope evidence together,
@@ -2013,23 +2029,25 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 	const dangerClasses = scan.dangerClasses ?? [];
 	if (dangerClasses.length > 0 && scan.dangerExempt !== true) {
 		const dangerDetail = dangerClasses.join("; ");
-		const scopeAsk = firstBashScopeAsk(scan, call, home, effectiveSeal);
-		const detail = scopeAsk === null ? dangerDetail : `${dangerDetail}; ${scopeAsk.detail}`;
-		const candidate = scopeAsk?.escapingCandidate;
+		const dangerSegment = scan.triggerSegments?.danger ?? commandText;
+		const scopeAsk = firstBashScopeAsk(scan, call, home, effectiveSeal, commandText);
+		const detail = scopeAsk === null ? dangerDetail : `${dangerDetail}; ${scopeAsk.verdict.detail}`;
+		const candidate = scopeAsk?.verdict.escapingCandidate;
 		const denyReason = `${call.toolName} blocked by the workspace-fence: ${detail}`;
 		if (!call.hasUI) {
 			if (candidate !== undefined && dangerClasses.every((className) => className === DANGER_CLASS_RECURSIVE_REMOVE)) {
-				return { action: "block", reason: `${denyReason}${HEADLESS_REMEDY}`, grantCandidate: candidate, askEvidence: detail, commandText };
+				return { action: "block", reason: `${denyReason}${HEADLESS_REMEDY}`, grantCandidate: candidate, askEvidence: detail, commandText: dangerSegment };
 			}
 			return { action: "block", reason: `${denyReason}${HEADLESS_REMEDY}` };
 		}
 		if (call.approved === undefined) {
 			// The title escapes both members through the display helper:
-			// the command text, and the composed detail whose scope half
+			// the danger-carrying segment (the unchained trigger, not the
+			// full chained line), and the composed detail whose scope half
 			// embeds the raw canonical candidate.
 			return {
 				action: "ask",
-				title: `⚠️ Dangerous bash command:\n\n  ${escapeControlBytesForDisplay(commandText)}\n\n${escapeControlBytesForDisplay(detail)}\n\nAllow?`,
+				title: `⚠️ Dangerous bash command:\n\n  ${escapeControlBytesForDisplay(dangerSegment)}\n\n${escapeControlBytesForDisplay(detail)}\n\nAllow?`,
 				denyReason,
 				grantCandidate: candidate,
 			};
@@ -2041,9 +2059,9 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 	// loop share one walk (firstBashScopeAsk), so the danger branch's
 	// composed ask and the plain decision path can never diverge on which
 	// operand asks first or on the candidate the grant ledger keys from.
-	const scopeAsk = firstBashScopeAsk(scan, call, home, effectiveSeal);
+	const scopeAsk = firstBashScopeAsk(scan, call, home, effectiveSeal, commandText);
 	if (scopeAsk !== null) {
-		return assembleGateDecision(call.toolName, scopeAsk, call.hasUI, call.approved);
+		return assembleGateDecision(call.toolName, scopeAsk.verdict, call.hasUI, call.approved, escapeControlBytesForDisplay(scopeAsk.segment));
 	}
 	return { action: "pass" };
 }
@@ -2132,6 +2150,8 @@ interface ParentOwnAskLogRuling {
 	toolName: string;
 	/** The dialog title, the evidence the user saw. */
 	title: string;
+	/** The gated bash command's full text, the log's audit context field beside the segment-carrying title; absent for path tools. */
+	command?: string;
 	/** The verdict's escaping candidate; absent on degraded-seal and unusable-input asks. */
 	candidate: unknown;
 	/** The asking session's cwd. */
@@ -2176,6 +2196,7 @@ function logParentOwnAskRuling(ruling: ParentOwnAskLogRuling): void {
 			directory: ruling.sessionGrant ?? classifyCandidateDirectoryForLog(ruling.candidate),
 			cwd: ruling.cwd,
 			evidence: ruling.title,
+			command: ruling.command,
 			ruling: {
 				decision: ruling.decision,
 				via: "user",
@@ -2348,11 +2369,14 @@ export default function (pi: ExtensionAPI) {
 			}
 			return { block: true, reason: decision.reason };
 		}
+		const logCommand =
+			GATED_BASH_TOOLS.has(event.toolName) && typeof shared.input.command === "string" ? shared.input.command : undefined;
 		const choice = await ctx.ui.select(decision.title, FENCE_ASK_CHOICES);
 		if (choice !== FENCE_ASK_CHOICE_YES && choice !== FENCE_ASK_CHOICE_ALWAYS) {
 			logParentOwnAskRuling({
 				toolName: event.toolName,
 				title: decision.title,
+				command: logCommand,
 				candidate: decision.grantCandidate,
 				cwd: ctx.cwd,
 				choice,
@@ -2381,6 +2405,7 @@ export default function (pi: ExtensionAPI) {
 			logParentOwnAskRuling({
 				toolName: event.toolName,
 				title: decision.title,
+				command: logCommand,
 				candidate: decision.grantCandidate,
 				cwd: ctx.cwd,
 				choice,

@@ -274,6 +274,7 @@ withProvisioning(undefined, undefined, () => {
 		directory: "/opt/target",
 		cwd: "/home/asking",
 		evidence: "the ask title text",
+		command: "ls . && cat /etc/passwd",
 		ruling: { decision: "grant", via: "user", choice: "Yes, always" },
 		effects: { sessionGrant: "/opt/target", overlayPersisted: true },
 	});
@@ -287,6 +288,7 @@ withProvisioning(undefined, undefined, () => {
 	check("the entry carries the directory", parsed.directory, "/opt/target");
 	check("a parent-own entry carries the cwd", parsed.cwd, "/home/asking");
 	check("the entry carries the evidence", parsed.evidence, "the ask title text");
+	check("the entry carries the full command as the audit field", parsed.command, "ls . && cat /etc/passwd");
 	checkDeep("the entry carries the ruling", parsed.ruling, { decision: "grant", via: "user", choice: "Yes, always" });
 	checkDeep("the entry carries the effects", parsed.effects, { sessionGrant: "/opt/target", overlayPersisted: true });
 	check("the line carries no trailing newline (the append adds it)", line.endsWith("\n"), false);
@@ -311,6 +313,7 @@ withProvisioning(undefined, undefined, () => {
 	check("an absent optional tool field is omitted, not nulled", "tool" in sparseParsed, false);
 	check("an absent optional directory field is omitted", "directory" in sparseParsed, false);
 	check("an absent evidence field is omitted", "evidence" in sparseParsed, false);
+	check("an absent command field is omitted", "command" in sparseParsed, false);
 	check("an absent provenance is omitted", "provenance" in sparseParsed, false);
 	check("an absent ruling is omitted", "ruling" in sparseParsed, false);
 	check("an absent effects is omitted", "effects" in sparseParsed, false);
@@ -325,12 +328,14 @@ withProvisioning(undefined, undefined, () => {
 			directory: `/${"d".repeat(5000)}`,
 			cwd: `/${"c".repeat(5000)}`,
 			evidence: "e".repeat(5000),
+			command: "c".repeat(5000),
 		}),
 	);
 	check("the tool caps at the wire's tool bound (128)", capped.tool.length, 128);
 	check("the directory caps at the wire path bound (4096)", capped.directory.length, 4096);
 	check("the cwd caps at the same path bound (4096)", capped.cwd.length, 4096);
 	check("the evidence caps at the wire reason bound (4096)", capped.evidence.length, 4096);
+	check("the command caps at the wire reason bound (4096)", capped.command.length, 4096);
 });
 
 withProvisioning(undefined, undefined, () => {

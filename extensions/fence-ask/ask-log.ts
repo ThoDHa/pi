@@ -28,7 +28,7 @@
  *   independently parseable JSON line (ts ISO 8601, pid, role parent
  *   or middle derived from childProvisioningFromEnv, surface,
  *   kind, tool, directory, cwd on parent-own entries only, evidence,
- *   provenance for child asks, ruling, effects), every free-text
+ *   command, provenance for child asks, ruling, effects), every free-text
  *   field capped at the wire bounds this module imports, and the
  *   never-logged rules enforced: the child spawn token and the
  *   forwarding root path are redacted from the serialized line when
@@ -196,6 +196,15 @@ export interface AskLogEntry {
 	cwd?: string;
 	/** The ask title/reason text the dialog surfaced or the child sent. */
 	evidence?: string;
+	/**
+	 * The gated bash command's full text, parent-own bash asks only: the
+	 * audit context field riding beside the evidence, whose title member
+	 * carries the unchained trigger segment since PI-8. The dialogs keep
+	 * the segment per the display directive; the audit trail keeps the
+	 * whole command here. Absent for path tools and child asks (the
+	 * serving side reads no gated command text off the wire).
+	 */
+	command?: string;
 	/** Registry-bound provenance, child asks only. */
 	provenance?: AskLogProvenance | null;
 	/** The ruling; absent on drops and refusals. */
@@ -286,6 +295,7 @@ export function serializeAskLogEntry(
 		directory: capText(entry.directory, MAX_PATH_LENGTH),
 		cwd: entry.surface === "parent-own" ? capText(entry.cwd, MAX_PATH_LENGTH) : undefined,
 		evidence: capText(entry.evidence, MAX_REASON_LENGTH),
+		command: capText(entry.command, MAX_REASON_LENGTH),
 		provenance:
 			provenance === undefined || provenance === null
 				? undefined

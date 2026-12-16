@@ -1803,7 +1803,7 @@ try {
 	checkContains("bash ask title ends in the prompt", bashOut.title, "Allow?");
 	const bashColon = (await bashGate({ input: { command: `cd ${colonDir}` } }));
 	check("an out-of-scope cd to a colon-suffixed target asks", bashColon.action, "ask");
-	checkContains("the bash ask title quotes the colon-suffixed operand", bashColon.title, `"${colonDir}"`);
+	checkContains("the bash ask title quotes the unchained cd segment", bashColon.title, `"cd ${colonDir}"`);
 	checkContains(
 		"the bash colon ask title carries the cd/pushd provenance",
 		bashColon.title,
@@ -2448,7 +2448,7 @@ try {
 	checkContains(
 		"the prose ask title quotes the bash-faithful colon-backslash-n candidate",
 		proseAsk.title,
-		`"${outsideDir}/fence.md:\\n"`,
+		`"printf "logging ${outsideDir}/fence.md:\\n""`,
 	);
 	check(
 		"a quoted redirect destination with an escaped dollar still asks",
@@ -2649,6 +2649,135 @@ try {
 
 	// scanner extraction pins
 	const scan = async (command) => await scanBashCommand(command);
+
+	// --- PI-8: the trigger-segment provenance ---------------------------
+	// The scanner records, per operand and per floor trigger, the exact
+	// unchained source text of the construct that fired it: the command
+	// node inside whatever chain, pipeline, or wrapper carried it (D2),
+	// the assignment node for assignment postures, the feeding construct
+	// for fed-in operands (D3), and the first trigger in the machinery's
+	// own order (D6). The gate's ask displays consume the records with
+	// the full-line fail-safe fallback (D5), pinned at the gate block
+	// below.
+	check(
+		"scan maps a chained operand to its own command node's text",
+		(await scan("ls . && cat /etc/passwd")).operandSegments?.["/etc/passwd"],
+		"cat /etc/passwd",
+	);
+	check(
+		"scan maps a pipeline operand to its stage's text",
+		(await scan("echo hi | tee /etc/motd")).operandSegments?.["/etc/motd"],
+		"tee /etc/motd",
+	);
+	check(
+		"scan maps a subshell-wrapped operand to the inner command",
+		(await scan("(cat /etc/passwd)")).operandSegments?.["/etc/passwd"],
+		"cat /etc/passwd",
+	);
+	check(
+		"scan maps a compound-wrapped operand to the inner command",
+		(await scan("{ cat /etc/passwd; }")).operandSegments?.["/etc/passwd"],
+		"cat /etc/passwd",
+	);
+	check(
+		"scan maps a redirect destination to the file_redirect node's text (operator included)",
+		(await scan("echo x > /etc/passwd")).operandSegments?.["/etc/passwd"],
+		"> /etc/passwd",
+	);
+	check(
+		"scan maps an assignment value to the assignment node's text",
+		(await scan("FOO=/etc/passwd run")).operandSegments?.["/etc/passwd"],
+		"FOO=/etc/passwd",
+	);
+	check(
+		"scan maps a heredoc-fed operand to the body's exact source text",
+		(await scan("bash << EOF\ncat /etc/passwd\nEOF")).operandSegments?.["/etc/passwd"],
+		"cat /etc/passwd\n",
+	);
+	check(
+		"scan maps a here-string-fed operand to the value's source spelling",
+		(await scan("bash <<< 'cat /etc/passwd'")).operandSegments?.["/etc/passwd"],
+		"'cat /etc/passwd'",
+	);
+	check(
+		"scan maps a pipe-fed operand to the piped argument's own source spelling",
+		(await scan("echo 'cat /etc/passwd' | bash")).operandSegments?.["/etc/passwd"],
+		"'cat /etc/passwd'",
+	);
+	check(
+		"scan records a bounded substitution site's feed as the $() spelling",
+		(await scan("cat $(ls inside)")).boundedSubstitutions?.[0]?.feed,
+		"$(ls inside)",
+	);
+	check(
+		"scan records the substitution floor's segment as the smallest containing command",
+		(await scan("echo x && echo $(cat /etc/x)")).triggerSegments?.substitution,
+		"echo $(cat /etc/x)",
+	);
+	check(
+		"scan records the executor-payload dollar's feeding command as the substitution segment",
+		(await scan("bash -c 'echo $HOME'")).triggerSegments?.substitution,
+		"bash -c 'echo $HOME'",
+	);
+	check(
+		"scan records the seam raw-dollar's feeding body as the substitution segment",
+		(await scan("bash << 'EOF'\necho $HOME\nEOF")).triggerSegments?.substitution,
+		"echo $HOME\n",
+	);
+	check(
+		"scan records an interpolating heredoc body's expansion segment as the body's feeding text",
+		(await scan("bash << EOF\necho $HOME\nEOF")).triggerSegments?.substitution,
+		"echo $HOME\n",
+	);
+	check(
+		"scan records the interposition floor's segment as the wrapper command",
+		(await scan("ls .; command bash -c 'cat /etc/passwd'")).triggerSegments?.interposed,
+		"command bash -c 'cat /etc/passwd'",
+	);
+	check(
+		"scan records the assignment-posture vector floor's segment as the assignment node",
+		(await scan("cat /etc/x && PROMPT_COMMAND='cat /etc/passwd'")).triggerSegments?.envVector,
+		"PROMPT_COMMAND='cat /etc/passwd'",
+	);
+	check(
+		"scan records the env-spelling vector floor's segment as the command node",
+		(await scan("cat /etc/x && env PROMPT_COMMAND=x cat file")).triggerSegments?.envVector,
+		"env PROMPT_COMMAND=x cat file",
+	);
+	check(
+		"scan records the cd floor's segment as the cd command",
+		(await scan("cat /etc/x; cd")).triggerSegments?.cd,
+		"cd",
+	);
+	check(
+		"scan records the git magic-pathspec floor's segment as the git command",
+		(await scan("git add :/; cat /etc/x")).triggerSegments?.gitMagicPathspec,
+		"git add :/",
+	);
+	check(
+		"scan records the danger segment as the first danger-carrying command node",
+		(await scan("ls . && sudo cat /etc/passwd")).triggerSegments?.danger,
+		"sudo cat /etc/passwd",
+	);
+	check(
+		"scan records a nested danger segment as the payload's inner triggering command",
+		(await scan("bash -c 'echo hi; rm -rf /etc'")).triggerSegments?.danger,
+		"rm -rf /etc",
+	);
+	check(
+		"scan records a seam-fed danger segment as the feed's own command",
+		(await scan("echo 'sudo id' | bash")).triggerSegments?.danger,
+		"sudo id",
+	);
+	{
+		const twoSegmentOperand = await scan("cat /a && grep x /a");
+		check(
+			"scan keys operand segments first-wins in walk order",
+			twoSegmentOperand.operandSegments?.["/a"],
+			"cat /a",
+		);
+	}
+
 	check(
 		"scan extracts an absolute operand",
 		JSON.stringify((await scan("cat /etc/passwd")).operands),
@@ -6064,6 +6193,75 @@ try {
 		false,
 	);
 
+	// --- PI-8: the ask display carries the unchained trigger segment ----
+	// Every bash ask's title member shows the exact segment that caused
+	// the prompt (the gate's consumption of the scan's provenance
+	// records), never the full chained line; fed-in operands show their
+	// feeding shape; the path and posture stay in the detail. The
+	// full-line fallback holds wherever no provenance exists (D5).
+	{
+		const chainedAsk = await probeAsk("ls . && cat /etc/passwd");
+		check("a chained command's scope ask carries the unchained segment", chainedAsk.action, "ask");
+		checkContains("the chained scope ask's member quotes the segment", chainedAsk.title, `"cat /etc/passwd"`);
+		check("the chained scope ask's member never carries the chain", chainedAsk.title.includes("ls ."), false);
+		checkContains("the chained scope ask's detail keeps the path and posture", chainedAsk.title, "/etc/passwd resolves outside");
+		const pipelineAsk = await probeAsk("echo hi | tee /etc/motd");
+		checkContains("a pipeline stage's ask member is the stage", pipelineAsk.title, `"tee /etc/motd"`);
+		check("a pipeline stage's ask member never carries the pipeline text", pipelineAsk.title.includes("echo hi"), false);
+		checkContains("a subshell-wrapped ask member is the inner command", (await probeAsk("(cat /etc/passwd)")).title, `"cat /etc/passwd"`);
+		const compoundAsk = await probeAsk("{ cat /etc/passwd; }");
+		checkContains("a compound-wrapped ask member is the inner command", compoundAsk.title, `"cat /etc/passwd"`);
+		check("a compound-wrapped ask member drops the wrapper", compoundAsk.title.includes("{ cat"), false);
+		const heredocSegmentAsk = await probeAsk("bash << EOF\ncat /etc/passwd\nEOF");
+		checkContains("a heredoc-fed operand's member shows the body's feeding shape", heredocSegmentAsk.title, `"cat /etc/passwd^J"`);
+		checkContains("a heredoc-fed operand's detail keeps the seam posture", heredocSegmentAsk.title, "a heredoc body fed to bash");
+		const interpolatingBodyAsk = await probeAsk("bash << EOF\necho $HOME\nEOF");
+		checkContains("an interpolating body's substitution member shows the feeding body", interpolatingBodyAsk.title, `"echo $HOME^J"`);
+		check("an interpolating body's substitution member never shows the bare expansion token", interpolatingBodyAsk.title.includes(`"$HOME"`), false);
+		checkContains("a here-string-fed operand's member shows the value's feeding shape", (await probeAsk("bash <<< 'cat /etc/passwd'")).title, `"'cat /etc/passwd'"`);
+		const pipeFedAsk = await probeAsk("echo 'cat /etc/passwd' | bash");
+		checkContains("a pipe-fed operand's member shows the piped spelling", pipeFedAsk.title, `"'cat /etc/passwd'"`);
+		checkContains("a pipe-fed operand's detail names the consumer", pipeFedAsk.title, "argument text piped to bash");
+		checkContains("a redirect destination's member shows the redirect spelling (operator included)", (await probeAsk("echo x > /etc/passwd")).title, `"> /etc/passwd"`);
+		checkContains("a bounded site's inner operand's member shows the $() spelling", (await probeAsk("cat $(ls /etc)")).title, `"$(ls /etc)"`);
+		const interposedSegmentAsk = await probeAsk("ls .; command bash -c 'cat /etc/passwd'");
+		checkContains("the interposed floor's member is the wrapper segment", interposedSegmentAsk.title, `"command bash -c 'cat /etc/passwd'"`);
+		check("the interposed floor's member never carries the chain", interposedSegmentAsk.title.includes("ls ."), false);
+		const substitutionSegmentAsk = await probeAsk("echo x && echo $(cat /etc/x)");
+		checkContains("the substitution floor's member is the triggering segment", substitutionSegmentAsk.title, `"echo $(cat /etc/x)"`);
+		check("the substitution floor's member never carries the chain", substitutionSegmentAsk.title.includes("echo x &&"), false);
+		checkContains("the assignment vector floor's member is the assignment segment", (await probeAsk("cat /etc/x && PROMPT_COMMAND='cat /etc/passwd'")).title, `"PROMPT_COMMAND='cat /etc/passwd'"`);
+		checkContains("the env-spelling vector floor's member is the command segment", (await probeAsk("cat /etc/x && env PROMPT_COMMAND=x cat file")).title, `"env PROMPT_COMMAND=x cat file"`);
+		checkContains("the cd floor's member is the cd segment", (await probeAsk("cat /etc/x; cd")).title, `"cd"`);
+		checkContains("the git magic-pathspec floor's member is the git segment", (await probeAsk("git add :/; cat /etc/x")).title, `"git add :/"`);
+		const dangerSegmentAsk = await probeAsk("ls . && sudo cat /etc/passwd");
+		checkContains("the danger ask's member is the danger-carrying segment", dangerSegmentAsk.title, "sudo cat /etc/passwd");
+		check("the danger ask's member never carries the chain", dangerSegmentAsk.title.includes("ls ."), false);
+		checkContains("the danger ask's detail keeps the class-then-scope order", dangerSegmentAsk.title, "a superuser invocation; /etc/passwd resolves outside");
+		const nestedDangerAsk = await probeAsk("bash -c 'echo hi; rm -rf /etc'");
+		checkContains("the nested danger ask's member is the payload's inner trigger", nestedDangerAsk.title, "rm -rf /etc");
+		check("the nested danger ask's member never carries the executor wrapper", nestedDangerAsk.title.includes("echo hi"), false);
+		const bailFallbackAsk = await probeAsk("cat /etc/x && rm -rf /tmp/pg8/x\\");
+		checkContains("the bail ask keeps the full command text (no AST to decompose, D5)", bailFallbackAsk.title, `"cat /etc/x && rm -rf /tmp/pg8/x\\"`);
+		const sealFallbackAsk = await bashGate({ input: { command: "cat /etc/passwd" }, seal: gateDegradedSeal });
+		checkContains("the degraded-seal ask keeps the full command text (no scan exists, D5)", sealFallbackAsk.title, `"cat /etc/passwd"`);
+		const injectionFallback = await bashGate({
+			input: { command: "echo pad && cat /etc/passwd" },
+			scan: async () => ({ substitution: false, executor: false, interposed: null, bail: false, cdAsk: null, operands: ["/etc/passwd"] }),
+		});
+		check("a provenance-free scan injection falls back to the full command text", injectionFallback.title.includes(`"echo pad && cat /etc/passwd"`), true);
+		check("the provenance-free injection keeps the verdict class and candidate", injectionFallback.grantCandidate, "/etc/passwd");
+		const segmentEscapeAsk = await probeAsk("echo ok && cat \"/etc/ext73\u001b-operand\"");
+		checkContains("the chained escape pin: the segment member spells the caret", segmentEscapeAsk.title, "^[");
+		check("the chained escape pin: no raw ESC reaches the title", segmentEscapeAsk.title.includes("\u001b"), false);
+		const segmentEscapeHeadless = await bashGate({ input: { command: "echo ok && rm -rf \"/etc/ext73\u001b-x\"" }, hasUI: false });
+		check("the chained escape pin: the headless commandText carries the segment", segmentEscapeHeadless.commandText, `rm -rf "/etc/ext73\u001b-x"`);
+		check("the chained escape pin: the headless commandText keeps the raw byte", segmentEscapeHeadless.commandText.includes("\u001b"), true);
+		const composedSegmentEvidence = composeForwardedAskReason(segmentEscapeHeadless.grantCandidate, segmentEscapeHeadless.askEvidence, segmentEscapeHeadless.commandText);
+		checkContains("the composed forwarded evidence carries the segment in the labeled final field", composedSegmentEvidence, `rm -rf "/etc/ext73^[-x"`);
+		check("the composed forwarded evidence stays within the reason bound", composedSegmentEvidence.length <= MAX_REASON_LENGTH, true);
+	}
+
 	// --- PISCOPE-2-3: the routed closures (advisor memo 27 conditions) ---
 	// The 2-2 clearance is conditional on this unit carrying the routed
 	// families. One: the seam-vocabulary class closes
@@ -7970,6 +8168,7 @@ try {
 	check("the Yes entry carries the classified grant directory", yesEntry.directory, "/etc");
 	check("the Yes entry carries the asking session's cwd", yesEntry.cwd, askLogCwd);
 	check("the Yes entry carries the dialog title as evidence", yesEntry.evidence, askLogTitles.at(-1));
+	check("the path-tool entry carries no command field", "command" in yesEntry, false);
 	check("the Yes entry derives the parent role", yesEntry.role, "parent");
 	check("the Yes entry stamps this process", yesEntry.pid, process.pid);
 	check(
@@ -8121,6 +8320,40 @@ try {
 		JSON.stringify({ sessionGrant: null }),
 	);
 
+	// PI-8 fix round (F2): a chained bash ask's entry keeps the audit
+	// trail whole - the full gated command text rides the entry's command
+	// field beside the evidence, whose title member carries the unchained
+	// segment per the display directive
+	resetFenceAskState();
+	const chainedBashNo = await askLogHandler(
+		{ toolName: "bash", input: { command: "ls . && cat /etc/passwd" } },
+		askLogCtx("No"),
+	);
+	check("the logged chained bash ask still blocks", chainedBashNo && chainedBashNo.block, true);
+	const chainedBashEntries = readAskLogEntries();
+	check("the chained bash run lands exactly one more ask-log line", chainedBashEntries.length, 8);
+	const chainedBashEntry = chainedBashEntries.at(-1);
+	check("the chained bash entry carries the full command as the audit field", chainedBashEntry.command, "ls . && cat /etc/passwd");
+	checkContains("the chained bash entry's evidence carries the segment, not the chain", chainedBashEntry.evidence, `"cat /etc/passwd"`);
+	check("the chained bash entry's evidence never carries the chain", chainedBashEntry.evidence.includes("ls ."), false);
+	check("the chained bash entry rules deny", chainedBashEntry.ruling.decision, "deny");
+	checkContains("the chained bash entry's deny reason keeps the scope detail", chainedBashEntry.ruling.reason, "/etc/passwd resolves outside");
+
+	// the grant ruling threads the same audit field
+	resetFenceAskState();
+	const chainedBashYes = await askLogHandler(
+		{ toolName: "bash", input: { command: "ls . && cat /etc/passwd" } },
+		askLogCtx("Yes"),
+	);
+	check("the logged chained bash ask still passes on Yes", chainedBashYes, undefined);
+	const chainedBashYesEntries = readAskLogEntries();
+	check("the chained bash Yes run lands exactly one more ask-log line", chainedBashYesEntries.length, 9);
+	const chainedBashYesEntry = chainedBashYesEntries.at(-1);
+	check("the chained bash Yes entry carries the full command as the audit field", chainedBashYesEntry.command, "ls . && cat /etc/passwd");
+	checkContains("the chained bash Yes entry's evidence carries the segment", chainedBashYesEntry.evidence, `"cat /etc/passwd"`);
+	check("the chained bash Yes entry rules grant", chainedBashYesEntry.ruling.decision, "grant");
+	resetFenceAskState();
+
 	// throwing log write: the verdicts stay byte-identical to the
 	// gate-off baseline while the log warns
 	const askLogBlockerFile = path.join(askLogFixtureRoot, "log-blocker");
@@ -8146,7 +8379,7 @@ try {
 	pinAskLogPath(askLogPath);
 	const gateOffAgain = await askLogHandler({ toolName: "read", input: { path: "/etc/passwd" } }, askLogCtx("Yes"));
 	check("gate off after entries: the call still passes", gateOffAgain, undefined);
-	check("gate off appends nothing to an existing log", readAskLogEntries().length, 7);
+	check("gate off appends nothing to an existing log", readAskLogEntries().length, 9);
 	check("the section leaves the ask-log gate unset", process.env[FENCE_ASK_LOG_ENV], undefined);
 } finally {
 	if (typeof askLogAmbientRoot === "string") process.env[CHILD_ASK_ROOT_ENV] = askLogAmbientRoot;

@@ -236,6 +236,36 @@ export interface BashScanResult {
 	 */
 	operandPositions?: Record<string, string>;
 	/**
+	 * The trigger-segment provenance per operand text, keyed by operand
+	 * with the same first-wins dedup as operandPositions (EXT-37): the
+	 * value is the exact source text of the construct that extracted the
+	 * operand - the owning command node's text for argument, cd-target,
+	 * role-table, and interpreter/executor-label postures; the assignment
+	 * node's text for assignment-value postures; the file_redirect node's
+	 * text for redirect destinations; the heredoc_body node's text and the
+	 * here-string value node's text for seam-fed pieces; the argument
+	 * node's own source text for pipe-fed pieces (the piped spelling,
+	 * quotes included). The ask display shows the segment that caused the
+	 * prompt, never the full chained line. Optional like operandPositions
+	 * so suite scan injections stay valid; an absent entry reads as the
+	 * full command text at the consumer (the fail-safe fallback).
+	 */
+	operandSegments?: Record<string, string>;
+	/**
+	 * The first-trigger source text per ask floor, in the machinery's own
+	 * flagging order (the expansion traversal over the tree first, then
+	 * the walk's backstops and floor set-sites): the exact unchained
+	 * command segment whose stream fired the floor (the command node, or
+	 * the assignment node for the assignment posture), or the feeding
+	 * construct's text for the fed-in backstops. The ask display consumes
+	 * each entry with the full-line fail-safe fallback, so a chained
+	 * command prompts showing exactly the segment that triggered. Optional
+	 * like the other provenance fields so suite scan injections stay
+	 * valid; an absent entry reads as the full command text at the
+	 * consumer.
+	 */
+	triggerSegments?: BashTriggerSegments;
+	/**
 	 * The expansion kinds behind the substitution flag, in first-seen order,
 	 * so the bias ask names what it saw. Optional like operandPositions for
 	 * the same injection tolerance; an absent or empty list reads as the
@@ -318,6 +348,18 @@ export interface BoundedSubstitutionSite {
 	operands: string[];
 	/** Extraction-position provenance per operand, keyed by operand (the EXT-37 posture); an absent entry reads as the plain argument posture. */
 	operandPositions?: Record<string, string>;
+	/** The exact source text of the command_substitution node (the `$()` spelling), so the site's inner asking operand displays the expression that fed it; an absent value reads as the full command text at the consumer. */
+	feed?: string;
+}
+
+/** The per-floor first-trigger segment record the ask displays carry (the field doc on BashScanResult.triggerSegments holds the contract). */
+export interface BashTriggerSegments {
+	substitution?: string;
+	interposed?: string;
+	envVector?: string;
+	cd?: string;
+	gitMagicPathspec?: string;
+	danger?: string;
 }
 
 /**
@@ -819,6 +861,8 @@ interface ScanAccumulator {
 	gitMagicPathspecAsk: string | null;
 	operands: string[];
 	operandPositions: Record<string, string>;
+	operandSegments: Record<string, string>;
+	triggerSegments: BashTriggerSegments;
 	substitutionKinds: string[];
 	seen: Set<string>;
 	boundedSubstitutions: BoundedSubstitutionSite[];
@@ -852,12 +896,18 @@ interface ArgExtractionRole {
 	position: string | null;
 }
 
-function pushOperand(acc: ScanAccumulator, operand: string, position: string): void {
+function pushOperand(acc: ScanAccumulator, operand: string, position: string, segment?: string): void {
 	if (!acc.seen.has(operand)) {
 		acc.seen.add(operand);
 		acc.operands.push(operand);
 		acc.operandPositions[operand] = position;
+		if (segment !== undefined) acc.operandSegments[operand] = segment;
 	}
+}
+
+/** Record one floor's first-trigger segment text, first-wins in the machinery's flagging order, so the display can never disagree with the position the detail names (D6). */
+function recordTriggerSegment(acc: ScanAccumulator, floor: keyof BashTriggerSegments, segment: string): void {
+	if (acc.triggerSegments[floor] === undefined) acc.triggerSegments[floor] = segment;
 }
 
 /** Record one substitution kind for the bias ask, deduped in first-seen order. */
@@ -1165,9 +1215,9 @@ const ARGUMENT_POSITION = "a command argument";
  * position-independent seam's first stdin-script identity, head or
  * not; EXT-37: the seam source is the trigger provenance).
  */
-function pushStdinScriptPieces(text: string, acc: ScanAccumulator, position: string): void {
+function pushStdinScriptPieces(text: string, acc: ScanAccumulator, position: string, segment: string): void {
 	for (const piece of executorPayloadPieces(text)) {
-		if (isPathLikeBashWord(piece)) pushOperand(acc, piece, position);
+		if (isPathLikeBashWord(piece)) pushOperand(acc, piece, position, segment);
 	}
 }
 
@@ -1214,8 +1264,9 @@ function consumeStdinScriptText(text: string, acc: ScanAccumulator, position: st
 	if (bashSubstitutionChars.test(text)) {
 		acc.substitution = true;
 		recordSubstitutionKind(acc, STDIN_SCRIPT_DOLLAR_KIND);
+		recordTriggerSegment(acc, "substitution", text);
 	} else {
-		pushStdinScriptPieces(text, acc, position);
+		pushStdinScriptPieces(text, acc, position, text);
 	}
 
 }
@@ -1399,20 +1450,33 @@ function modePositionalCarries777(tokens: string[]): boolean {
  * is: an rm identity evaluates its following flags, a sudo identity
  * records the superuser class and looks through its remaining tokens,
  * and a chmod or chown identity evaluates its mode-or-owner positional.
- * Multiple triggers compose; the ask detail names every class.
+ * Multiple triggers compose; the ask detail names every class. Returns
+ * whether any trigger condition fired (the segment provenance keys on
+ * the firing, not on the deduped class list, so a nested trigger whose
+ * class the word recall recorded first still names its own command
+ * node's text).
  */
-function tokenStreamDanger(tokens: string[], acc: ScanAccumulator): void {
+function tokenStreamDanger(tokens: string[], acc: ScanAccumulator): boolean {
+	let fired = false;
 	for (let i = 0; i < tokens.length; i++) {
 		const identity = bashExecutorTokenIdentity(tokens[i]).toLowerCase();
 		if (identity === "sudo") {
 			recordDangerClass(acc, DANGER_CLASS_SUPERUSER);
+			fired = true;
 			tokenStreamDanger(tokens.slice(i + 1), acc);
 		} else if (identity === "rm") {
-			if (rmTokensCarryRecursion(tokens.slice(i + 1))) recordDangerClass(acc, DANGER_CLASS_RECURSIVE_REMOVE);
+			if (rmTokensCarryRecursion(tokens.slice(i + 1))) {
+				recordDangerClass(acc, DANGER_CLASS_RECURSIVE_REMOVE);
+				fired = true;
+			}
 		} else if (identity === "chmod" || identity === "chown") {
-			if (modePositionalCarries777(tokens.slice(i + 1))) recordDangerClass(acc, DANGER_CLASS_MODE_777);
+			if (modePositionalCarries777(tokens.slice(i + 1))) {
+				recordDangerClass(acc, DANGER_CLASS_MODE_777);
+				fired = true;
+			}
 		}
 	}
+	return fired;
 }
 
 /**
@@ -1430,14 +1494,17 @@ function accumulateNodeDanger(node: BashSyntaxNode, acc: ScanAccumulator, payloa
 	if (tokens.length === 0) return;
 	const texts = tokens.map((token) => token.text);
 	const identity = bashExecutorTokenIdentity(texts[0]).toLowerCase();
+	let fired = false;
 	if (identity === "rm" || identity === "sudo" || identity === "chmod" || identity === "chown") {
-		tokenStreamDanger(texts, acc);
+		fired = tokenStreamDanger(texts, acc);
 	} else if (DANGER_LOOKTHROUGH_IDENTITIES.has(identity)) {
-		tokenStreamDanger(texts.slice(1), acc);
+		fired = tokenStreamDanger(texts.slice(1), acc);
 	}
+	if (fired) recordTriggerSegment(acc, "danger", node.text);
 	if (payloadOut !== null && tokens.length > 1 && executorShapeInTokens(texts).shell) {
 		const payloadText = texts.slice(1).join(" ");
 		if (!payloadOut.includes(payloadText)) payloadOut.push(payloadText);
+		recordTriggerSegment(acc, "substitution", node.text);
 	}
 }
 
@@ -1626,7 +1693,9 @@ async function reparseDangerTexts(texts: string[], depth: number, acc: ScanAccum
 	for (const text of texts) {
 		if (text.trim().length === 0) continue;
 		if (depth > MAX_DANGER_REPARSE_DEPTH) {
+			const before = acc.dangerClasses.length;
 			recordDangerClass(acc, DANGER_CLASS_REPARSE_DEPTH);
+			if (acc.dangerClasses.length > before) recordTriggerSegment(acc, "danger", text);
 			continue;
 		}
 		for (const className of wordStreamDangerClasses(executorPayloadPieces(text))) {
@@ -1953,24 +2022,34 @@ function isIntegerSpecialExpansion(node: BashSyntaxNode): boolean {
  * own, so the descent floors nothing, and an unbounded site's nested
  * expansions record their kinds and floor idempotently.
  */
-function flagExpansionSites(node: BashSyntaxNode, acc: ScanAccumulator, source: string): void {
+function flagExpansionSites(node: BashSyntaxNode, acc: ScanAccumulator, source: string, containingCommand: string | null = null, containingFeed: string | null = null): void {
 	if (node.type === "command_substitution") {
 		recordSubstitutionKind(acc, EXPANSION_KIND_NAMES.command_substitution);
 		const site = classifyBoundedSubstitution(node, source);
 		if (site === null) {
 			acc.substitution = true;
+			recordTriggerSegment(acc, "substitution", containingCommand ?? containingFeed ?? node.text);
 		} else {
-			acc.boundedSubstitutions.push(site);
+			acc.boundedSubstitutions.push({ ...site, feed: node.text });
 			acc.boundedSiteStarts.add(node.startIndex);
 		}
 	} else if (EXPANSION_NODE_TYPES.has(node.type) && !isIntegerSpecialExpansion(node)) {
 		acc.substitution = true;
+		recordTriggerSegment(acc, "substitution", containingCommand ?? containingFeed ?? node.text);
 		const kind = EXPANSION_KIND_NAMES[node.type];
 		if (kind !== undefined) recordSubstitutionKind(acc, kind);
 	}
 	for (let i = 0; i < node.childCount; i++) {
 		const child = node.child(i);
-		if (child) flagExpansionSites(child, acc, source);
+		if (!child) continue;
+		// The trigger provenance tracks the smallest containing chain element
+		// (D2: the command node) and, past any command node, the feeding
+		// construct whose text the fed-in display shows (a heredoc body or a
+		// here-string value; the grammar's interpolating bodies carry no
+		// command ancestor above their expansions).
+		const childCommand = node.type === "command" ? node.text : containingCommand;
+		const childFeed = node.type === "heredoc_body" ? node.text : node.type === "herestring_redirect" && ARG_NODE_TYPES.has(child.type) ? child.text : containingFeed;
+		flagExpansionSites(child, acc, source, childCommand, childFeed);
 	}
 }
 
@@ -2031,6 +2110,7 @@ function flagDeferredExecutionVector(node: BashSyntaxNode, acc: ScanAccumulator)
 	if (name !== null && isDeferredExecutionVectorName(name)) {
 		acc.envVector = name;
 		acc.envVectorPosture = "assignment";
+		recordTriggerSegment(acc, "envVector", node.text);
 	}
 }
 
@@ -2055,11 +2135,11 @@ function scanAssignment(node: BashSyntaxNode, acc: ScanAccumulator, extractOpera
 	if (!extractOperands || acc.substitution) return;
 	for (const piece of assignmentValuePieces(node)) {
 		const value = piece.startsWith("=") ? piece.slice(1) : piece;
-		if (isPathLikeBashWord(value)) pushOperand(acc, value, "a variable-assignment value");
+		if (isPathLikeBashWord(value)) pushOperand(acc, value, "a variable-assignment value", node.text);
 		const eq = value.indexOf("=");
 		if (eq > 0) {
 			const tail = value.slice(eq + 1);
-			if (isPathLikeBashWord(tail)) pushOperand(acc, tail, "a variable-assignment value");
+			if (isPathLikeBashWord(tail)) pushOperand(acc, tail, "a variable-assignment value", node.text);
 		}
 	}
 }
@@ -2761,7 +2841,7 @@ function commandArgRoles(identity: string, argTokens: ArgumentToken[]): ArgExtra
  * OLDPWD and an exhausted stream names home or the directory stack,
  * both shell state the walk cannot resolve, so the call asks.
  */
-function detectCdTarget(pieces: string[], acc: ScanAccumulator): void {
+function detectCdTarget(pieces: string[], acc: ScanAccumulator, segment: string): void {
 	for (let index = 0; index < pieces.length; index++) {
 		const piece = pieces[index];
 		if (piece !== "cd" && piece !== "pushd") continue;
@@ -2770,16 +2850,22 @@ function detectCdTarget(pieces: string[], acc: ScanAccumulator): void {
 			const target = pieces[next];
 			if (target === "cd" || target === "pushd") break;
 			if (target === "-") {
-				if (acc.cdAsk === null) acc.cdAsk = cdOldpwdAskDetail;
+				if (acc.cdAsk === null) {
+					acc.cdAsk = cdOldpwdAskDetail;
+					recordTriggerSegment(acc, "cd", segment);
+				}
 				resolved = true;
 				break;
 			}
 			if (target.startsWith("-")) continue;
-			pushOperand(acc, target, "the cd/pushd target");
+			pushOperand(acc, target, "the cd/pushd target", segment);
 			resolved = true;
 			break;
 		}
-		if (!resolved && acc.cdAsk === null) acc.cdAsk = cdUnresolvableAskDetail;
+		if (!resolved && acc.cdAsk === null) {
+			acc.cdAsk = cdUnresolvableAskDetail;
+			recordTriggerSegment(acc, "cd", segment);
+		}
 	}
 }
 
@@ -2864,6 +2950,7 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 				if (acc.envVector === null) {
 					acc.envVector = name;
 					acc.envVectorPosture = "env spelling";
+					recordTriggerSegment(acc, "envVector", node.text);
 				}
 				break;
 			}
@@ -2887,7 +2974,10 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 	for (let index = 0; index < tokenTexts.length; index++) {
 		if (!BASH_INTERPOSER_WORDS.has(bashExecutorTokenIdentity(tokenTexts[index]))) continue;
 		if (executorShapeInTokens(tokenTexts.slice(index + 1)).any) {
-			if (acc.interposed === null) acc.interposed = tokenTexts[index];
+			if (acc.interposed === null) {
+				acc.interposed = tokenTexts[index];
+				recordTriggerSegment(acc, "interposed", node.text);
+			}
 			break;
 		}
 	}
@@ -2918,7 +3008,7 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 	const executorLabel = acc.executor && interpreterLabels.size === 0 ? executorPayloadLabel(tokenTexts) : null;
 
 	const cdPieces = [nameText, ...argTokens.flatMap((token) => token.pieces)];
-	detectCdTarget(cdPieces, acc);
+	detectCdTarget(cdPieces, acc, node.text);
 
 	const roles = commandArgRoles(identity, argTokens);
 	// The git magic-pathspec ask (EXT-60) runs family-wide and data-
@@ -2948,16 +3038,22 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 				if (!argTokens[i].text.startsWith(":")) continue;
 				if (roles !== null && !roles[i].extract) continue;
 				acc.gitMagicPathspecAsk = gitMagicPathspecAskDetail(argTokens[i].text);
+				recordTriggerSegment(acc, "gitMagicPathspec", node.text);
 				break;
 			}
 		} else if (BASH_INTERPOSER_WORDS.has(identity)) {
-			acc.gitMagicPathspecAsk = gitColonMagicPathspecAsk(identity === "timeout", argTokens.map((token) => token.text));
+			const ask = gitColonMagicPathspecAsk(identity === "timeout", argTokens.map((token) => token.text));
+			if (ask !== null) {
+				acc.gitMagicPathspecAsk = ask;
+				recordTriggerSegment(acc, "gitMagicPathspec", node.text);
+			}
 		}
 		if (acc.executor && acc.gitMagicPathspecAsk === null) {
 			for (const token of argTokens) {
 				const ask = gitColonMagicPathspecAsk(false, token.pieces);
 				if (ask !== null) {
 					acc.gitMagicPathspecAsk = ask;
+					recordTriggerSegment(acc, "gitMagicPathspec", node.text);
 					break;
 				}
 			}
@@ -2965,7 +3061,7 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 	}
 	for (let i = 0; i < argTokens.length; i++) {
 		if (roles && !roles[i].extract) {
-			for (const extra of roles[i].extraPieces) pushOperand(acc, extra.text, extra.position);
+			for (const extra of roles[i].extraPieces) pushOperand(acc, extra.text, extra.position, node.text);
 			continue;
 		}
 		const position =
@@ -2974,11 +3070,11 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 			?? executorLabel
 			?? ARGUMENT_POSITION;
 		for (const piece of argTokens[i].pieces) {
-			if (isPathLikeBashWord(piece)) pushOperand(acc, piece, position);
+			if (isPathLikeBashWord(piece)) pushOperand(acc, piece, position, node.text);
 			const eq = piece.indexOf("=");
 			if (eq > 0) {
 				const value = piece.slice(eq + 1);
-				if (isPathLikeBashWord(value)) pushOperand(acc, value, position);
+				if (isPathLikeBashWord(value)) pushOperand(acc, value, position, node.text);
 			}
 		}
 	}
@@ -2990,7 +3086,7 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 	// receive them, the same word read the heredoc seam uses.
 	if (pipeConsumer !== null) {
 		const pipePosition = seamSourcePosition("pipe-fed argument text", pipeConsumer);
-		for (const token of argTokens) pushStdinScriptPieces(token.node.text, acc, pipePosition);
+		for (const token of argTokens) pushStdinScriptPieces(token.node.text, acc, pipePosition, token.node.text);
 	}
 }
 
@@ -3023,9 +3119,10 @@ function handleFileRedirect(node: BashSyntaxNode, acc: ScanAccumulator): void {
 			if (acc.boundedSiteStarts.has(child.startIndex)) continue;
 			acc.substitution = true;
 			recordSubstitutionKind(acc, UNMODELED_REDIRECT_KIND);
+			recordTriggerSegment(acc, "substitution", node.text);
 			continue;
 		}
-		pushOperand(acc, processedTextOf(child), "a redirect destination");
+		pushOperand(acc, processedTextOf(child), "a redirect destination", node.text);
 	}
 }
 
@@ -3381,7 +3478,7 @@ function walkNode(node: BashSyntaxNode, acc: ScanAccumulator, source: string, se
 	}
 	if (ARG_NODE_TYPES.has(node.type)) {
 		for (const piece of piecesOfNode(node)) {
-			if (isPathLikeBashWord(piece)) pushOperand(acc, piece, ARGUMENT_POSITION);
+			if (isPathLikeBashWord(piece)) pushOperand(acc, piece, ARGUMENT_POSITION, node.text);
 		}
 		return;
 	}
@@ -3435,6 +3532,8 @@ function walkTree(rootNode: BashSyntaxNode, source: string): ScanAccumulator {
 		gitMagicPathspecAsk: null,
 		operands: [],
 		operandPositions: {},
+		operandSegments: {},
+		triggerSegments: {},
 		substitutionKinds: [],
 		seen: new Set<string>(),
 		boundedSubstitutions: [],
@@ -3498,7 +3597,7 @@ export async function runBashScan(command: string): Promise<BashScanResult> {
  * floor. The danger classes ride the accumulator on every branch and
  * merge through withProvenance after the danger re-parse.
  */
-function assembleScanVerdict(acc: ScanAccumulator, command: string): Omit<BashScanResult, "operandPositions" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds" | "dangerClasses" | "gitMagicPathspecAsk"> {
+function assembleScanVerdict(acc: ScanAccumulator, command: string): Omit<BashScanResult, "operandPositions" | "operandSegments" | "triggerSegments" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds" | "dangerClasses" | "gitMagicPathspecAsk"> {
 	if (acc.interposed !== null) {
 		return { substitution: acc.substitution, executor: acc.executor, bail: acc.bail, envVector: acc.envVector, envVectorPosture: acc.envVectorPosture, cdAsk: null, operands: [], interposed: acc.interposed };
 	}
@@ -3521,7 +3620,7 @@ function assembleScanVerdict(acc: ScanAccumulator, command: string): Omit<BashSc
  */
 function withProvenance(
 	acc: ScanAccumulator,
-	shape: Omit<BashScanResult, "operandPositions" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds" | "dangerClasses" | "gitMagicPathspecAsk">,
+	shape: Omit<BashScanResult, "operandPositions" | "operandSegments" | "triggerSegments" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds" | "dangerClasses" | "gitMagicPathspecAsk">,
 ): BashScanResult {
-	return { ...shape, operandPositions: acc.operandPositions, substitutionKinds: acc.substitutionKinds, boundedSubstitutions: acc.boundedSubstitutions, seamFeeds: acc.seamFeeds, dangerClasses: acc.dangerClasses, gitMagicPathspecAsk: acc.gitMagicPathspecAsk };
+	return { ...shape, operandPositions: acc.operandPositions, operandSegments: acc.operandSegments, triggerSegments: acc.triggerSegments, substitutionKinds: acc.substitutionKinds, boundedSubstitutions: acc.boundedSubstitutions, seamFeeds: acc.seamFeeds, dangerClasses: acc.dangerClasses, gitMagicPathspecAsk: acc.gitMagicPathspecAsk };
 }
