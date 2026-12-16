@@ -1467,17 +1467,25 @@ export function resolveScopeTarget(
 	const originClause = extractionOrigin !== undefined ? `; the scope pass extracted it from ${extractionOrigin}` : "";
 	const kernel = kernelStyleResolve(sessionCwd, raw, home);
 	if (kernel !== null) candidates.push(kernel);
+	const canonicalCache = new Map<string, string>();
+	const canonicalOf = (candidate: string): string => {
+		const cached = canonicalCache.get(candidate);
+		if (cached !== undefined) return cached;
+		const canonical = canonicalizeScopeCandidate(candidate);
+		canonicalCache.set(candidate, canonical);
+		return canonical;
+	};
 	try {
 		candidates.push(fs.realpathSync(lexical));
 	} catch {
-		candidates.push(canonicalizeScopeCandidate(lexical));
+		candidates.push(canonicalOf(lexical));
 		if (isSymbolicLinkPath(lexical)) {
 			const chased = chaseDanglingFinalSymlink(lexical);
 			if (chased !== null) candidates.push(chased);
 		}
 	}
 	for (const candidate of candidates) {
-		const canonical = canonicalizeScopeCandidate(candidate);
+		const canonical = canonicalOf(candidate);
 		if (!isInsideRoots(canonical, allowedRoots)) {
 			return {
 				path: lexical,
@@ -1487,7 +1495,7 @@ export function resolveScopeTarget(
 			};
 		}
 	}
-	const matched = allowedRoots.find((root) => isInsideRoots(canonicalizeScopeCandidate(lexical), [root]));
+	const matched = allowedRoots.find((root) => isInsideRoots(canonicalOf(lexical), [root]));
 	return {
 		path: lexical,
 		scope: "allow",

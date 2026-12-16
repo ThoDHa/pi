@@ -3246,10 +3246,11 @@ try {
 
 	// The vanished asker: the handler's ruling lands after the child
 	// exited mid-prompt, so resolveChildAsk finds no outstanding
-	// target; the ruling still records as one ask-ruled entry carrying
-	// the note, with no effects, no decision file, and no resolution
-	// count, and the request file stays for the aged sweep, which
-	// removes it unlogged.
+	// target; the ruling records as one ask-ruled entry carrying the
+	// note, with no effects, no decision file, and no resolution
+	// count, and the ruling tick itself removes the request file, so
+	// the follow-up serving tick finds no file and logs no second
+	// entry.
 	await servingLogScenario(async (fixturePath, scenarioRoot) => {
 		const vanishedChild = randomUUID();
 		registerLiveChild(vanishedChild, "log-worker-v", "log dispatch v", 30_000);
@@ -3273,12 +3274,11 @@ try {
 		check("the vanished-asker entry never carries the served root", lines[0].includes(scenarioRoot), false);
 		check("the vanished-asker tick counted no resolution", ruledSummary.resolved, 0);
 		check("the vanished-asker tick wrote no decision file", fs.readdirSync(path.join(scenarioRoot, RESPONSES_DIR_NAME)).length, 0);
-		check("the vanished-asker request file remains after the ruling tick", requestIdsIn(scenarioRoot).length, 1);
-		fs.utimesSync(path.join(scenarioRoot, REQUESTS_DIR_NAME, `${vanishedAsk.requestId}.json`), 0, 0);
-		const sweptSummary = await tickScenario(scenarioRoot, null, 40_200);
-		check("the aged sweep removed the vanished-asker request file", requestIdsIn(scenarioRoot).length, 0);
-		check("the aged sweep logged no second entry", readLogLines(fixturePath).length, 1);
-		check("the aged sweep counted no resolution", sweptSummary.resolved, 0);
+		check("the vanished-asker ruling tick removed the request file", requestIdsIn(scenarioRoot).length, 0);
+		const followUpSummary = await tickScenario(scenarioRoot, null, 40_500);
+		check("the follow-up tick keeps the request file gone", requestIdsIn(scenarioRoot).length, 0);
+		check("the follow-up tick logged no second entry", readLogLines(fixturePath).length, 1);
+		check("the follow-up tick counted no resolution", followUpSummary.resolved, 0);
 	});
 
 	// The vanished asker under a structured denial: the deny decision

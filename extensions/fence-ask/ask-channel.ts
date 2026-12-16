@@ -595,7 +595,8 @@ const VANISHED_ASKER_NOTE =
  * recording as the user's word. A ruling whose outstanding target is
  * gone (the asking child exited mid-prompt) still logs one ask-ruled
  * entry carrying the ruling and the vanished-asker note, with no
- * effects and no decision write.
+ * effects, no decision write, and the request file removed with the
+ * ruling.
  */
 async function ruleOnOutstanding(
 	options: TickOptions,
@@ -656,6 +657,7 @@ async function ruleOnOutstanding(
 			},
 			[ask.childToken, options.root],
 		);
+		deleteAskFile(options.root, requestId);
 		return;
 	}
 	for (const decision of outcome.decisions) {
