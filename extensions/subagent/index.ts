@@ -653,6 +653,7 @@ async function runSingleAgent(
 		if (inheritedRootsValue.length > 0) childEnv[EXTRA_ROOTS_ENV] = inheritedRootsValue;
 		else delete childEnv[EXTRA_ROOTS_ENV];
 		if (completionFile !== undefined) childEnv[COMPLETION_FILE_ENV] = completionFile;
+		else delete childEnv[COMPLETION_FILE_ENV];
 		// The invocation resolution stays ahead of registration: it is the
 		// last fallible step, and a throw here must leave no live token
 		// behind, per the same ordering rule the env fragment follows.
