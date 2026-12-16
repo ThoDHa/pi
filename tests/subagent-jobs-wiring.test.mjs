@@ -1299,17 +1299,28 @@ export async function load(url, context, next) {
 
 	// --- the ephemeral --no-session run provisions nothing ---
 
-	resetSharedSnapshots();
-	const factoryEphemeral = loadFactory();
-	await dispatchDetached(factoryEphemeral.tools, makeCtx(undefined), "wiring ephemeral completion task");
-	await waitFor("the ephemeral completion job's settle in the shared snapshots", () => {
-		const snap = getSharedDispatchState().detachedJobs.find((candidate) => candidate.id === "job-1");
-		return snap && snap.status !== "running" ? snap : null;
-	});
-	await waitFor("the ephemeral completion job's wake", () => (factoryEphemeral.messages.length > 0 ? true : null));
-	const ephemeralSummary = factoryEphemeral.messages[0]?.message?.content ?? "";
-	check("the ephemeral child receives no completion-file env", ephemeralSummary.includes("completion none"), true);
-	check("the ephemeral child keeps the fence-ask composition", ephemeralSummary.includes("ask-root present"), true);
+	// The sentinel stands in for the provisioning env a dispatched
+	// session's own environment carries into its children, so the scrub
+	// pin below holds on any host rather than only where the ambient env
+	// happens to leak.
+	const savedEphemeralEnv = process.env[COMPLETION_FILE_ENV];
+	process.env[COMPLETION_FILE_ENV] = path.join(fixtureDir, "ephemeral-sentinel-completion.json");
+	try {
+		resetSharedSnapshots();
+		const factoryEphemeral = loadFactory();
+		await dispatchDetached(factoryEphemeral.tools, makeCtx(undefined), "wiring ephemeral completion task");
+		await waitFor("the ephemeral completion job's settle in the shared snapshots", () => {
+			const snap = getSharedDispatchState().detachedJobs.find((candidate) => candidate.id === "job-1");
+			return snap && snap.status !== "running" ? snap : null;
+		});
+		await waitFor("the ephemeral completion job's wake", () => (factoryEphemeral.messages.length > 0 ? true : null));
+		const ephemeralSummary = factoryEphemeral.messages[0]?.message?.content ?? "";
+		check("the ephemeral child receives no completion-file env", ephemeralSummary.includes("completion none"), true);
+		check("the ephemeral child keeps the fence-ask composition", ephemeralSummary.includes("ask-root present"), true);
+	} finally {
+		if (savedEphemeralEnv === undefined) delete process.env[COMPLETION_FILE_ENV];
+		else process.env[COMPLETION_FILE_ENV] = savedEphemeralEnv;
+	}
 
 	// --- a completion file the old instance still owns cannot steal the settle ---
 
