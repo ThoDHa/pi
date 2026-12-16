@@ -8,12 +8,16 @@
  *
  * - session_start configures the serving loop's per-tick ruling-surface
  *   resolver (configureForwardingServer) with the documented role
- *   selection: a process carrying ask-channel provisioning is a
+ *   selection (resolveRulingSurface): a process carrying ask-channel
+ *   provisioning is a
  *   dispatched middle and proxies unresolved asks up through its own
  *   token (childProxyHandler), so nested dispatch composes within the
  *   wire contracts and caps stay bounded per hop; a session with UI
  *   prompts through the captured ctx.ui with askPromptTitle, whose
- *   provenance comes from the ledger's registry-bound lookup; a
+ *   provenance comes from the ledger's registry-bound lookup — while
+ *   the parent's fence posture is disarmed (PI-7) the UI branch
+ *   resolves null instead, so forwarded asks pend rather than prompt
+ *   the parent TUI; a
  *   process with neither surface resolves null, so outstanding entries
  *   pend and the staleness bound evicts them, and every downstream
  *   asker fails closed on its own wait bound. The resolver is read per
@@ -46,19 +50,49 @@
 
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { askPromptTitle, childProvisioningFromEnv } from "./ask-channel.ts";
+import type { AskRulingHandler } from "./ask-channel.ts";
 import { childProxyHandler, configureForwardingServer, stopForwardingServer } from "./serve.ts";
+import { sessionFencePostureDisarmed } from "./posture.ts";
+
+/** The structural slice of the pi session context the role selection reads. */
+interface RulingSurfaceContext {
+	hasUI: boolean;
+	ui: { select: (title: string, choices: string[]) => Promise<string> };
+}
+
+/**
+ * The per-tick role selection over the ruling surface: a process
+ * carrying ask-channel provisioning is a dispatched middle and proxies
+ * unresolved asks up through its own token (childProxyHandler), so
+ * nested dispatch composes within the wire contracts; a session with
+ * UI prompts through the captured ctx.ui with askPromptTitle — except
+ * while the converged session posture (extensions/fence-ask/posture.ts)
+ * is disarmed: the guard returns null so outstanding entries pend with
+ * no prompt and no ruling, while the admission auto classes still
+ * resolve from the user's earlier word and the cap policy (session
+ * dedup writes its grant or deny decision, the cap writes its cap
+ * deny) and no deny memory is written in any class; the next tick
+ * after re-arm prompts them, and the staleness bound evicts
+ * what outlives the off window; a process with neither surface
+ * resolves null the same way. The resolver is read per tick, so the
+ * role and the guard track the current process env, UI, and posture,
+ * not a session_start snapshot. Exported for the suite's role and
+ * guard pins; the factory wires it as the serving loop's resolver.
+ */
+export function resolveRulingSurface(ctx: RulingSurfaceContext): AskRulingHandler | null {
+	if (childProvisioningFromEnv() !== null) return childProxyHandler();
+	if (!ctx.hasUI) return null;
+	if (sessionFencePostureDisarmed()) return null;
+	return async (ask, provenance) => {
+		const choice = await ctx.ui.select(askPromptTitle(ask, provenance), ["Yes", "No"]);
+		return choice === "Yes";
+	};
+}
 
 export default function (pi: ExtensionAPI) {
 	pi.on("session_start", (_event, ctx) => {
 		configureForwardingServer({
-			resolveHandler: () => {
-				if (childProvisioningFromEnv() !== null) return childProxyHandler();
-				if (!ctx.hasUI) return null;
-				return async (ask, provenance) => {
-					const choice = await ctx.ui.select(askPromptTitle(ask, provenance), ["Yes", "No"]);
-					return choice === "Yes";
-				};
-			},
+			resolveHandler: () => resolveRulingSurface(ctx),
 		});
 	});
 	pi.on("session_shutdown", () => {

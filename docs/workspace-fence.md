@@ -33,16 +33,20 @@ select, not a reuse of this one.
 The in-session switch is the `/fence` command: `off` disarms the
 session, `on` re-arms it, `status` (and bare `/fence`) reports the
 armed state plus the launch posture, and any other argument answers
-with a usage notify naming off, on, and status. The flag is
-factory-closure state, in-memory only: no agent tool call can reach
-it, only the user-typed command flips it, and a disarmed session is
-the same inert posture a `FENCE_DISABLE` launch carries (every gated
-call passes with no prompt, no block, no forward). The state does not
-survive a runtime replacement: /reload, /new, /resume, and /fork each
-re-run the factory and start armed, so `FENCE_DISABLE` stays the
-durable cross-session switch. A disarmed parent never stamps the flag
-into spawned children; a dispatched child starts armed unless its own
-launch env carries `FENCE_DISABLE`.
+with a usage notify naming off, on, and status. The posture is
+converged session state (`extensions/fence-ask/posture.ts`), in-memory
+only: no agent tool call can reach it, only the user-typed command
+flips it, and a disarmed session is the same inert posture a
+`FENCE_DISABLE` launch carries (every gated call passes with no
+prompt, no block, no forward). The state does not survive a runtime
+replacement: /reload, /new, /resume, and /fork each re-run the
+factory and re-seed from the launch-or-inherited posture, so
+`FENCE_DISABLE` stays the durable cross-session switch. The posture
+crosses dispatch: the subagent spawn site stamps the current posture
+into every child's env as `PISCOPE_FENCE_POSTURE` (values `off` and
+`on`, both stamped explicitly so no inherited value leaks into a
+nested dispatch), and the child's fence seeds from it at registration,
+so a child dispatched from a disarmed parent starts disarmed while an armed parent's dispatch stays armed. The stamp is a launch-time snapshot, not a floor, and its reach differs by session kind: a dispatched child is a headless one-shot session, so a stamped-off child runs disarmed for its whole session with no re-arm path (the stamp is then a per-dispatch `FENCE_DISABLE`), while a UI session carrying the same stamp re-arms with `/fence on`; `FENCE_DISABLE` keeps precedence as the whole-session floor regardless of the stamp. While the parent is disarmed, the serving loop's UI ruling surface pends forwarded asks instead of prompting: no dialog reaches the parent and no new ruling authority acts on its word, while the admission auto classes still resolve from the user's earlier word and the cadence policy (an already session-granted directory dedups to a grant with its grant record, an already session-denied directory dedups to a deny, and a child past the outstanding-plus-queue cap takes a cap deny; no deny memory is written in any class), and a re-arm prompts the pended asks on the next serving tick; the staleness bound evicts what outlives the off window, and the asking child fails closed on its own wait bound with the no-authority reason.
 
 ## Configuration
 
@@ -55,6 +59,7 @@ launch env carries `FENCE_DISABLE`.
 - `PISCOPE_EXTRA_ROOTS`: colon-separated absolute paths appended to the
   union.
 - `FENCE_DISABLE`: set to any non-empty value at launch, disarms the gate for the whole session (nothing prompts, blocks, or forwards, while every import route stays intact); unset or empty arms the gate. The switch is the single off-switch for both policies (the scope gate and the bash danger pass) and every posture surface (`/fence off`, `status`, the already-disarmed launch notice, the `/fence on` refusal, and the launch-posture line) names both. The posture is a floor: `/fence on` cannot override a launch with `FENCE_DISABLE` set, and `/fence status` reports it; the in-session switch for a fence-on launch is `/fence off` (Policy above).
+- `PISCOPE_FENCE_POSTURE`: the propagated posture stamp the subagent spawn site writes into every dispatched child's env, carrying the parent's current posture at spawn (`off` or `on`, always stamped explicitly so no inherited value leaks into a nested dispatch). The exact value `off` disarms the child's session at registration; `on`, absent, empty, or any other value arms, so a foreign value fails closed toward the armed posture. Unlike `FENCE_DISABLE` it is not a floor: `/fence on` works in a UI session carrying the stamp, and `/fence status` names the inherited posture when a stamp disarmed the session; a dispatched child has no user channel, so a stamped-off child runs disarmed for its whole one-shot session with no re-arm path (Policy above). While the stamped-off (or `/fence off`) parent stays disarmed, forwarded asks from still-armed children pend at the parent's serving loop instead of prompting, surfacing on re-arm within the staleness bound (Policy above).
 
 The union evaluates once per process (memoized): a config or env edit
 mid-session needs a restart. Dispatched children receive their starting

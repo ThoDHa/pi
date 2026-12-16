@@ -218,6 +218,20 @@ delete process.env[CHILD_ASK_TOKEN_ENV];
 const ambientAskLogGate = process.env[FENCE_ASK_LOG_ENV];
 delete process.env[FENCE_ASK_LOG_ENV];
 
+// Hermeticity over the ambient fence posture: every factory invocation
+// seeds the converged posture from live process.env, so a suite run
+// inside a dispatched child of a disarmed parent (the dispatch stamps
+// PISCOPE_FENCE_POSTURE=off into the child env) would flip every armed
+// factory pin below onto the disarmed branch, and ambient FENCE_DISABLE
+// carries the same exposure for the launch floor. Both are cleared for
+// the whole suite; the posture section sets and deletes its own stamp
+// values, which compose on the cleared ambient unchanged, and both are
+// restored at the bottom so the process env is left as found.
+const ambientPostureStamp = process.env[FENCE_POSTURE_ENV];
+const ambientFenceDisable = process.env[FENCE_DISABLE_ENV];
+delete process.env[FENCE_POSTURE_ENV];
+delete process.env[FENCE_DISABLE_ENV];
+
 let failed = 0;
 let total = 0;
 function check(label, actual, expected) {
@@ -3411,9 +3425,10 @@ try {
 	// posture) and the globalThis-converged session posture (seed,
 	// mutate, read, reset) the factory seeds at registration from the
 	// launch floor or the inherited stamp. FENCE_DISABLE stays the
-	// launch floor and beats the stamp; the stamp alone is a re-armable
-	// initial state (/fence on works), the /fence off notify discloses
-	// the posture's reach over dispatched children, and a runtime
+	// launch floor and beats the stamp; the stamp alone is re-armable
+	// in a UI session (/fence on works; a dispatched child runs its whole
+	// one-shot session in the stamped posture), the /fence off notify
+	// discloses the posture's reach over dispatched children, and a runtime
 	// replacement re-seeds from the launch-or-inherited posture, never
 	// from the first factory's toggled state.
 	resetSessionFencePosture();
@@ -3483,7 +3498,7 @@ try {
 	);
 	const offDisclosure = ctxNotifying();
 	await runFactoryCommand(stampedOff, "off", offDisclosure);
-	checkContains("the off notify discloses the child-propagation reach", offDisclosure.notifications[0]?.message ?? "", "children dispatched while off start disarmed");
+	checkContains("the off notify discloses the child-propagation reach", offDisclosure.notifications[0]?.message ?? "", "children dispatched while off stay disarmed for their whole one-shot session");
 	checkContains("the off notify discloses the pended forwarded asks", offDisclosure.notifications[0]?.message ?? "", "pend");
 	process.env[FENCE_POSTURE_ENV] = "on";
 	const stampedOnFactory = recordingPi();
@@ -8529,6 +8544,11 @@ try {
 
 if (typeof ambientAskLogGate === "string") process.env[FENCE_ASK_LOG_ENV] = ambientAskLogGate;
 check("the suite leaves the ask-log gate env at its start state", process.env[FENCE_ASK_LOG_ENV], ambientAskLogGate);
+
+if (typeof ambientPostureStamp === "string") process.env[FENCE_POSTURE_ENV] = ambientPostureStamp;
+if (typeof ambientFenceDisable === "string") process.env[FENCE_DISABLE_ENV] = ambientFenceDisable;
+check("the suite leaves the posture stamp env at its start state", process.env[FENCE_POSTURE_ENV], ambientPostureStamp);
+check("the suite leaves the fence-disable env at its start state", process.env[FENCE_DISABLE_ENV], ambientFenceDisable);
 
 const passed = total - failed;
 console.log(`\n${passed}/${total} passed, ${failed} failed`);

@@ -202,6 +202,20 @@ import { decideBashToolCall, forwardHeadlessAsk } from "../extensions/workspace-
 const ambientAskLogGate = process.env[FENCE_ASK_LOG_ENV];
 delete process.env[FENCE_ASK_LOG_ENV];
 
+// Hermeticity over ambient ask-channel provisioning: this suite can
+// run inside a provisioned dispatched child (a fleet worker), and the
+// PI-7 role-selection pins read the provisioning env through the
+// entry's resolver, so a live pair would silently flip every
+// unprovisioned role pin onto the proxy branch and forward real asks
+// at the spawning parent's serving root. The pair is cleared for the
+// whole suite and restored at the bottom (the workspace-fence suite's
+// established pattern); every section that needs provisioning sets
+// its own fixture pair and saves/restores the ambient values itself.
+const ambientAskRoot = process.env[CHILD_ASK_ROOT_ENV];
+const ambientAskToken = process.env[CHILD_ASK_TOKEN_ENV];
+delete process.env[CHILD_ASK_ROOT_ENV];
+delete process.env[CHILD_ASK_TOKEN_ENV];
+
 let failed = 0;
 let total = 0;
 function check(label, actual, expected) {
@@ -2353,7 +2367,9 @@ resetFenceAskState();
 	});
 	check("the proxy deny resolves false", await denyRuling, false);
 	if (typeof savedRoot === "string") process.env[CHILD_ASK_ROOT_ENV] = savedRoot;
+	else delete process.env[CHILD_ASK_ROOT_ENV];
 	if (typeof savedToken === "string") process.env[CHILD_ASK_TOKEN_ENV] = savedToken;
+	else delete process.env[CHILD_ASK_TOKEN_ENV];
 	fs.rmSync(proxyRoot, { recursive: true, force: true });
 }
 resetFenceAskState();
@@ -2418,7 +2434,9 @@ resetFenceAskState();
 	checkContains("the composed proxy reason keeps the identity fields verbatim", proxyEscReason, "forwarded nested ask from child nested-worker (nested dispatch)");
 	check("the composed proxy reason stays within the reason bound", proxyEscReason.length <= MAX_REASON_LENGTH, true);
 	if (typeof savedRoot === "string") process.env[CHILD_ASK_ROOT_ENV] = savedRoot;
+	else delete process.env[CHILD_ASK_ROOT_ENV];
 	if (typeof savedToken === "string") process.env[CHILD_ASK_TOKEN_ENV] = savedToken;
+	else delete process.env[CHILD_ASK_TOKEN_ENV];
 	fs.rmSync(proxyEscRoot, { recursive: true, force: true });
 }
 resetFenceAskState();
@@ -2479,7 +2497,9 @@ resetFenceAskState();
 	checkContains("the composed proxy reason keeps the config-minted agent name verbatim", proxyLabelReason, "forwarded nested ask from child nested-worker");
 	check("the composed proxy reason stays within the reason bound", proxyLabelReason.length <= MAX_REASON_LENGTH, true);
 	if (typeof savedRoot === "string") process.env[CHILD_ASK_ROOT_ENV] = savedRoot;
+	else delete process.env[CHILD_ASK_ROOT_ENV];
 	if (typeof savedToken === "string") process.env[CHILD_ASK_TOKEN_ENV] = savedToken;
+	else delete process.env[CHILD_ASK_TOKEN_ENV];
 	fs.rmSync(proxyLabelRoot, { recursive: true, force: true });
 }
 resetFenceAskState();
@@ -2568,7 +2588,9 @@ resetFenceAskState();
 	);
 	check("a top session-deny crossing resolves the plain false", await sdShapeRuling, false);
 	if (typeof savedRoot === "string") process.env[CHILD_ASK_ROOT_ENV] = savedRoot;
+	else delete process.env[CHILD_ASK_ROOT_ENV];
 	if (typeof savedToken === "string") process.env[CHILD_ASK_TOKEN_ENV] = savedToken;
+	else delete process.env[CHILD_ASK_TOKEN_ENV];
 	fs.rmSync(shapeTopRoot, { recursive: true, force: true });
 }
 resetFenceAskState();
@@ -3595,6 +3617,16 @@ resetSessionFencePosture();
 	}
 }
 resetFenceAskState();
+// The PI-7 tick blocks run on their own forwarding root: the harness's
+// tickRoot is removed by its own sweep section above, so reusing it
+// would write every ask into a deleted tree.
+const pi7TickRoot = path.join(os.tmpdir(), `fence-ask-suite-pi7-${randomUUID()}`);
+createForwardingRootDirs(pi7TickRoot);
+const pi7TickOptions = { root: pi7TickRoot, handler: null, now: () => 200_000, maxAge: 1_000 };
+async function runPi7Tick(overrides = {}) {
+	return serveForwardingRootTick({ ...pi7TickOptions, ...overrides });
+}
+promptLog.length = 0;
 {
 	// the disarmed guard pends an outstanding ask end to end through
 	// the serving tick, and re-arm prompts it on the next tick
@@ -3612,7 +3644,7 @@ resetFenceAskState();
 	registerLiveChild(pendToken, "pi7-pend-worker", "pi7 pend dispatch", 200_000);
 	seedSessionFencePosture(true);
 	const pendFlow = forwardOutOfScopeAsk({
-		root: tickRoot,
+		root: pi7TickRoot,
 		childToken: pendToken,
 		toolName: "read",
 		directory: "/opt/pi7-pend",
@@ -3623,16 +3655,16 @@ resetFenceAskState();
 		pollMs: 10,
 		onGrant: (granted) => pendGrants.push(granted),
 	});
-	await waitFor(() => requestIdsIn(tickRoot).length === 1);
-	await runTick({ handler: resolveRulingSurface(pendUiCtx), now: () => 200_100 });
+	await waitFor(() => requestIdsIn(pi7TickRoot).length === 1);
+	await runPi7Tick({ handler: resolveRulingSurface(pendUiCtx), now: () => 200_100 });
 	check("the disarmed guard's tick prompts nothing", promptLog.length, 0);
-	check("the pended ask stays outstanding", requestIdsIn(tickRoot).length, 1);
-	check("the pended ask holds its ledger slot", pendingRequestLocation(requestIdsIn(tickRoot)[0]) !== null, true);
+	check("the pended ask stays outstanding", requestIdsIn(pi7TickRoot).length, 1);
+	check("the pended ask holds its ledger slot", pendingRequestLocation(requestIdsIn(pi7TickRoot)[0]) !== null, true);
 	check("the pend records no grant for the asking child", pendGrants.length, 0);
 	check("the pend records no grant memory", hasGrantForChild(pendToken, "/opt/pi7-pend"), false);
 	check("the pend records no deny memory", getFenceAskState().sessionWideDenied.has("/opt/pi7-pend"), false);
 	resetSessionFencePosture();
-	await runTick({ handler: resolveRulingSurface(pendUiCtx), now: () => 200_200 });
+	await runPi7Tick({ handler: resolveRulingSurface(pendUiCtx), now: () => 200_200 });
 	check("the re-armed tick prompts the pended ask once", promptLog.length, 1);
 	const pendOutcome = await pendFlow;
 	check("the re-armed tick resolves the pended ask applied", pendOutcome.status, "applied");
@@ -3656,7 +3688,7 @@ resetFenceAskState();
 	registerLiveChild(zombieToken, "pi7-zombie-worker", "pi7 zombie dispatch", 300_000);
 	seedSessionFencePosture(true);
 	const zombieFlow = forwardOutOfScopeAsk({
-		root: tickRoot,
+		root: pi7TickRoot,
 		childToken: zombieToken,
 		toolName: "read",
 		directory: "/opt/pi7-zombie",
@@ -3666,21 +3698,29 @@ resetFenceAskState();
 		waitMs: 300,
 		pollMs: 10,
 	});
-	await waitFor(() => requestIdsIn(tickRoot).length === 1);
-	await runTick({ handler: resolveRulingSurface(zombieUiCtx), now: () => 300_100 });
-	check("the off-window tick pends the ask", requestIdsIn(tickRoot).length, 1);
+	await waitFor(() => requestIdsIn(pi7TickRoot).length === 1);
+	await runPi7Tick({ handler: resolveRulingSurface(zombieUiCtx), now: () => 300_100 });
+	check("the off-window tick pends the ask", requestIdsIn(pi7TickRoot).length, 1);
 	const zombieOutcome = await zombieFlow;
 	check("the asking child fails closed on its own wait bound", zombieOutcome.status, "timeout");
 	checkContains("the timeout reason names the no-authority fail-closed posture", zombieOutcome.blockReason, "no authority ruled");
-	await runTick({ handler: resolveRulingSurface(zombieUiCtx), now: () => 301_600 });
-	check("the staleness bound evicts the pended ask past the off window", requestIdsIn(tickRoot).length, 0);
+	await runPi7Tick({ handler: resolveRulingSurface(zombieUiCtx), now: () => 301_600 });
+	check("the staleness bound evicts the pended ask past the off window", requestIdsIn(pi7TickRoot).length, 0);
 	check("the eviction records no deny memory", getFenceAskState().sessionWideDenied.has("/opt/pi7-zombie"), false);
 	resetSessionFencePosture();
 	promptLog.length = 0;
 }
+fs.rmSync(pi7TickRoot, { recursive: true, force: true });
 resetFenceAskState();
 
 // ---------------------------------------------------------------------
+
+if (typeof ambientAskRoot === "string") process.env[CHILD_ASK_ROOT_ENV] = ambientAskRoot;
+else delete process.env[CHILD_ASK_ROOT_ENV];
+if (typeof ambientAskToken === "string") process.env[CHILD_ASK_TOKEN_ENV] = ambientAskToken;
+else delete process.env[CHILD_ASK_TOKEN_ENV];
+check("the suite leaves the ask-root env at its start state", process.env[CHILD_ASK_ROOT_ENV], ambientAskRoot);
+check("the suite leaves the ask-token env at its start state", process.env[CHILD_ASK_TOKEN_ENV], ambientAskToken);
 
 if (typeof ambientAskLogGate === "string") process.env[FENCE_ASK_LOG_ENV] = ambientAskLogGate;
 check("the suite leaves the ask-log gate env at its start state", process.env[FENCE_ASK_LOG_ENV], ambientAskLogGate);

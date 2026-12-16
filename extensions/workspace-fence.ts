@@ -16,22 +16,30 @@
  * Wiring: the factory registers one tool_call handler over the six
  * path-bearing tools (read, write, edit, grep, find, ls), gating the
  * `path` input field, plus the /fence command, the in-session switch
- * over the launch posture (off, on, status; bare is status). The
- * handler consults a closure-scoped armed flag as its first statement
- * on every call: a disarmed session passes every call untouched (the
- * same inert semantics the FENCE_DISABLE launch posture carries; the
- * seal, the roots, the bash scan, every prompt, and the child forward
- * branch are never consulted), and the export surface and every
- * import route stay intact in either posture. FENCE_DISABLE at launch
- * is a floor, not a default: the session it launches stays disarmed
- * for its whole life (/fence on refuses), while /fence off, on, and
- * status flip and report the in-session state, in-memory only, and
- * every runtime replacement (/reload, /new, /resume, and /fork re-run
- * the factory) starts armed again; a disarmed parent never stamps the
- * flag into spawned children, so a dispatched child starts armed
- * unless its own launch env carries FENCE_DISABLE. In-scope verdicts pass through untouched and
- * prompt nothing. An out-of-scope verdict in a UI session (ctx.hasUI)
- * asks via ctx.ui.select with the three choices FENCE_ASK_CHOICES
+ * over the session posture (off, on, status; bare is status). The
+ * handler consults the converged session posture
+ * (extensions/fence-ask/posture.ts) as its first statement on every
+ * call: a disarmed session passes every call untouched (the same
+ * inert semantics the FENCE_DISABLE launch posture carries; the
+ * seal, the roots, the bash scan, every prompt, and the child
+ * forward branch are never consulted), and the export surface and
+ * every import route stay intact in either posture. The factory
+ * seeds the converged posture at registration from FENCE_DISABLE
+ * plus the inherited PISCOPE_FENCE_POSTURE stamp the subagent spawn
+ * site writes into every child env, so a dispatched child starts in
+ * its parent's posture at spawn; FENCE_DISABLE at launch is a floor,
+ * not a default: the session it launches stays disarmed for its
+ * whole life (/fence on refuses) whatever the stamp says, while the
+ * stamp alone is re-armable in a UI session (/fence on works); a
+ * headless dispatched child runs its whole one-shot session in the
+ * stamped posture with no re-arm path.
+ * /fence off, on, and status flip and report the in-session state,
+ * in-memory only, and every runtime replacement (/reload, /new,
+ * /resume, and /fork re-run the factory) re-seeds from the
+ * launch-or-inherited posture. In-scope verdicts pass through
+ * untouched and prompt nothing. An out-of-scope verdict in a UI
+ * session (ctx.hasUI) asks via ctx.ui.select with the three choices
+ * FENCE_ASK_CHOICES
  * (["Yes", "Yes, always", "No"], the shape the retired permission-gate
  * select carried, kept through the consolidation): plain Yes passes; "Yes, always" passes AND persists the
  * grant into the machine-local overlay (mergeIntoLocalOverlay, so the
@@ -446,6 +454,7 @@ import type { BashScanResult } from "./fence-ast/bash-scan.ts";
 import { GRAMMAR_ARTIFACT_FILES, GRAMMAR_DIGEST_PINS } from "./fence-ast/grammar-pins.ts";
 import { childProvisioningFromEnv, composeForwardedAskReason, escapeControlBytesForDisplay, forwardOutOfScopeAsk } from "./fence-ask/ask-channel.ts";
 import { askLogGateEnabled, logAskEvent } from "./fence-ask/ask-log.ts";
+import { FENCE_POSTURE_ENV, inheritedPostureDisarms, seedSessionFencePosture, sessionFencePostureDisarmed, setSessionFencePosture } from "./fence-ask/posture.ts";
 
 /**
  * Environment variable carrying extra allowed roots, colon-separated
@@ -2329,18 +2338,25 @@ export const FENCE_ASK_CHOICES = [FENCE_ASK_CHOICE_YES, FENCE_ASK_CHOICE_ALWAYS,
  * session, so a deliberate launch-time isolation decision holds; the
  * switch disarms both policies (the scope gate and the bash danger
  * pass) as one off-switch, and the posture surfaces name both. The
- * in-session /fence command (off, on, status; bare is status) is the
- * only mutator of the closure-scoped armed flag the handler consults
- * first on every call, so no agent tool call can reach it and every
- * factory re-invocation (the runtime replacement behind /reload,
- * /new, /resume, and /fork) starts armed. Unset or empty leaves the
- * gate armed at launch.
+ * inherited PISCOPE_FENCE_POSTURE stamp
+ * (extensions/fence-ask/posture.ts) seeds the same converged posture
+ * from the spawning parent's state at registration: a stamped-off
+ * headless child runs disarmed for its whole one-shot session (no
+ * re-arm path; a UI session's /fence on re-arms), and FENCE_DISABLE
+ * keeps precedence over whatever the stamp says. The in-session /fence
+ * command (off, on, status; bare is status) is the only mutator of
+ * the converged session posture the handler consults first on every
+ * call, so no agent tool call can reach it and every factory
+ * re-invocation (the runtime replacement behind /reload, /new,
+ * /resume, and /fork) re-seeds from the launch-or-inherited posture.
+ * Unset, empty, and unstamped launches leave the gate armed.
  */
 export default function (pi: ExtensionAPI) {
 	const launchDisabled = (process.env[FENCE_DISABLE_ENV] ?? "").length > 0;
-	let disarmed = false;
+	const inheritedStampDisarms = inheritedPostureDisarms();
+	seedSessionFencePosture(launchDisabled || inheritedStampDisarms);
 	pi.on("tool_call", async (event, ctx) => {
-		if (launchDisabled || disarmed) return undefined;
+		if (sessionFencePostureDisarmed()) return undefined;
 		const shared = {
 			toolName: event.toolName,
 			input: event.input as Record<string, unknown>,
@@ -2418,11 +2434,12 @@ export default function (pi: ExtensionAPI) {
 		return undefined;
 	});
 
-	// The in-session switch over the launch floor: the factory closure
-	// is the only thing that can reach the flag, so a user-typed command
-	// is the only mutator and no agent tool call can flip it. Registers
-	// in launch-disabled sessions too, so status reports the posture
-	// and on explains the refusal.
+	// The in-session switch over the launch floor: the converged
+	// posture (extensions/fence-ask/posture.ts) is reachable only
+	// through this command and the factory's registration-time seed,
+	// so a user-typed command is the only runtime mutator and no agent
+	// tool call can flip it. Registers in launch-disabled sessions too,
+	// so status reports the posture and on explains the refusal.
 	pi.registerCommand("fence", {
 		description: "Show or switch the workspace-fence session posture (off, on, status)",
 		handler: async (args, ctx) => {
@@ -2434,9 +2451,9 @@ export default function (pi: ExtensionAPI) {
 					}
 					return;
 				}
-				disarmed = true;
+				setSessionFencePosture(true);
 				if (ctx.hasUI) {
-					ctx.ui.notify("fence: disarmed for this session; both policies (the scope gate and the bash danger pass) pass every call until /fence on or a runtime replacement re-arms", "info");
+					ctx.ui.notify("fence: disarmed for this session; both policies (the scope gate and the bash danger pass) pass every call until /fence on or a runtime replacement re-arms; children dispatched while off stay disarmed for their whole one-shot session with no re-arm path (re-arm does not re-fence them), and forwarded asks from already-dispatched children pend across the off window, prompt on re-arm within the staleness bound, and are evicted past it", "info");
 				}
 				return;
 			}
@@ -2447,17 +2464,20 @@ export default function (pi: ExtensionAPI) {
 					}
 					return;
 				}
-				disarmed = false;
+				setSessionFencePosture(false);
 				if (ctx.hasUI) {
 					ctx.ui.notify("fence: armed for this session (both policies: the scope gate and the bash danger pass)", "info");
 				}
 				return;
 			}
 			if (arg === "" || arg === "status") {
+				const disarmed = sessionFencePostureDisarmed();
 				const state = launchDisabled || disarmed ? "disarmed" : "armed";
 				const posture = launchDisabled
 					? "FENCE_DISABLE set; the launch floor holds for the whole session and both policies (the scope gate and the bash danger pass) stay disarmed"
-					: "FENCE_DISABLE unset; both policies (the scope gate and the bash danger pass) armed";
+					: inheritedStampDisarms
+						? `${FENCE_POSTURE_ENV}=off inherited from the dispatching parent; both policies (the scope gate and the bash danger pass) start disarmed; a headless dispatched session runs disarmed for its whole one-shot session with no re-arm path, and a UI session re-arms with /fence on`
+						: "FENCE_DISABLE unset; both policies (the scope gate and the bash danger pass) armed";
 				if (ctx.hasUI) {
 					ctx.ui.notify(`fence: ${state} for this session (launch posture: ${posture})`, "info");
 				}

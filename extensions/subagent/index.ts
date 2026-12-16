@@ -18,13 +18,21 @@
  * (the parent's serving loop admits only asks from tokens it issued)
  * and released when the child exits, the parent session's forwarding
  * root (minted once per process on the shared ledger state, under the
- * tmpdir subtree), and a PISCOPE_EXTRA_ROOTS composed by
+ * tmpdir subtree), a PISCOPE_EXTRA_ROOTS composed by
  * inheritedExtraRootsEnvValue from the parent's full granted scope:
  * config, overlay, env, the parent's own runtime grants, plus the
- * parent session cwd when the dispatch cwd differs. Grants another
- * child obtained through a forwarded ask never compose here; they
- * dedup at ask time. Inheritance is dispatch-time: a parent grant
- * after a child spawned reaches it only through the ask channel.
+ * parent session cwd when the dispatch cwd differs, and the parent's
+ * current fence posture stamped into PISCOPE_FENCE_POSTURE
+ * (extensions/fence-ask/posture.ts), so a child dispatched from a
+ * disarmed parent starts disarmed and an armed parent's dispatch
+ * stays armed. The stamp carries both states explicitly, overwriting
+ * any inherited value, so a nested dispatch can never leak a
+ * grandparent's posture into a grandchild; the stamp is a snapshot,
+ * not a floor (the child's /fence on re-arms; a child's own
+ * FENCE_DISABLE launch env keeps precedence). Grants another child
+ * obtained through a forwarded ask never compose here; they dedup at
+ * ask time. Inheritance is dispatch-time: a parent grant after a
+ * child spawned reaches it only through the ask channel.
  * Uses JSON mode to capture structured output from subagents.
  *
  * Provider routing (EXT-43): the tracked provider-groups.json and the
@@ -63,6 +71,7 @@ import { type AgentConfig, type AgentScope, discoverAgents, formatAgentRosterFor
 import { COMPLETION_FILE_ENV } from "./completion-writer.ts";
 import { releasePromptDir, writePromptToTempFile } from "./prompt-temp.ts";
 import { childProvisioningEnv } from "../fence-ask/ask-wire.ts";
+import { childPostureEnvFragment } from "../fence-ask/posture.ts";
 import { ensureForwardingServer } from "../fence-ask/serve.ts";
 import {
 	ensureForwardingRoot,
@@ -636,7 +645,10 @@ async function runSingleAgent(
 		// parent's full granted scope (config, overlay, env, parent-own
 		// runtime grants, plus the parent session cwd when the dispatch cwd
 		// differs); sibling child-ask grants never compose here, they
-		// dedup at ask time.
+		// dedup at ask time. The posture fragment spreads after
+		// process.env so the stamp overwrites any inherited value: a
+		// nested dispatch's grandchild reads its middle's current
+		// posture, never a leaked grandparent stamp.
 		const childToken = randomUUID();
 		const dispatchCwd = cwd ?? defaultCwd;
 		const forwardingRoot = ensureForwardingRoot(parentSessionId ?? `pid-${process.pid}`, randomUUID());
@@ -649,6 +661,7 @@ async function runSingleAgent(
 			...process.env,
 			PI_MANAGER_MODE: "off",
 			...childProvisioningEnv({ childToken, forwardingRoot }),
+			...childPostureEnvFragment(),
 		};
 		if (inheritedRootsValue.length > 0) childEnv[EXTRA_ROOTS_ENV] = inheritedRootsValue;
 		else delete childEnv[EXTRA_ROOTS_ENV];
