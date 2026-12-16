@@ -139,6 +139,22 @@ const labeledJob = {
 const labeledView = buildNavigatorTasks(registry, [labeledJob], 2_000)[1];
 assert.equal(labeledView.label, "EXT-4-1", "detached labels honor the fleet-reference heuristic");
 
+// PI-1 idiom on the tree: a control-bearing registry prompt derives a
+// caret-spelled fallback label through the same display-label chain.
+const controlRegistry = createDispatchRegistry();
+controlRegistry.startTask({
+	mode: "single",
+	prompt: "watch\x1b[31mback\bspace\x0eout\x0fsignal\x07stop\x00",
+	now: 1_000,
+});
+const controlTasks = buildNavigatorTasks(controlRegistry, [], 2_000);
+assert.equal(
+	controlTasks[0].label,
+	"watch^[[31mback^Hspace^Nout^Osignal^Gstop^@",
+	"a control-bearing prompt derives its caret-spelled fallback label",
+);
+assert.equal(controlTasks[0].label.includes("\x1b"), false, "no raw control byte rides the tree row label");
+
 // --- buildNavigatorTasks: legacy snapshots without per-agent nodes fall back ---
 
 const legacyJob = {

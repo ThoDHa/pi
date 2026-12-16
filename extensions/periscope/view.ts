@@ -105,6 +105,7 @@ import {
 	type TranscriptThinkingLookup,
 } from "./navigator.ts";
 import { GLYPH_COLORS } from "./strip.ts";
+import { escapeControlBytesForDisplay } from "../fence-ask/ask-channel.ts";
 
 /** Poll cadence: re-read the shared dispatch state and re-render. */
 export const NAVIGATOR_POLL_INTERVAL_MS = 300;
@@ -708,10 +709,13 @@ export class NavigatorView implements Focusable {
 			// with the thinking section's zero-width blank convention. Keys
 			// carry the line's index: the prompt is immutable for its task, so
 			// a held window re-finds its anchor across every poll's rebuild.
+			// The model keeps the raw text; this render boundary spells each
+			// line's C0 bytes as caret notation, so no raw control byte
+			// reaches the frame while the printable case renders verbatim.
 			lines.push({ text: theme.fg("muted", PROMPT_SECTION_LABEL), key: PROMPT_LABEL_LINE_KEY });
 			for (const [lineIndex, sourceLine] of model.sourceText.split("\n").entries()) {
 				lines.push({
-					text: sourceLine.trim() ? theme.fg("dim", sourceLine) : "\u200b",
+					text: sourceLine.trim() ? theme.fg("dim", escapeControlBytesForDisplay(sourceLine)) : "\u200b",
 					key: `prompt:${lineIndex}`,
 				});
 			}

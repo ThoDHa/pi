@@ -331,6 +331,43 @@ assert.equal(resolveDetailModel(orphanRow, tasks).kind, "empty", "a row whose ta
 }
 // <<< EXT-19 D2
 
+// >>> PI-2: a control-bearing assignment's model keeps the raw full text
+// byte-identical on both paths (the detail-pane doctrine: the render
+// boundary spells the C0 bytes, the model stays truthful, so the
+// EXT-19 full-fidelity contract extends to control-bearing text
+// rather than weakening).
+{
+	const registry = createDispatchRegistry();
+	const prompt = "watch\x1b[31mback\bspace\x0eout\x0fsignal\x07stop\x00\nnext line";
+	const sourceTask = registry.startTask({ mode: "single", prompt, now: 1_000 });
+	registry.startRound(sourceTask.id, [{ agent: "worker" }], 1_000);
+	const sourceViews = buildNavigatorTasks(registry, [], 2_000);
+	const sourceRow = flattenNavigatorTree(sourceViews, createExpansionState()).find((row) => row.kind === "task");
+	assert.ok(sourceRow, "the fixture exposes the registry task row");
+	const sourceModel = resolveDetailModel(sourceRow, sourceViews);
+	assert.equal(sourceModel.kind, "task");
+	assert.equal(sourceModel.sourceText, prompt, "a registry task's source text keeps the raw control bytes byte-identical");
+}
+{
+	const registry = createDispatchRegistry();
+	const taskText = "watch\x1b[31mback\bspace\x0eout\x0fsignal\x07stop\x00\nnext line";
+	const previewJob = {
+		id: "job-control",
+		mode: "single",
+		status: "running",
+		agentNames: ["watcher"],
+		taskPreview: taskText,
+		startedAt: 1_000,
+	};
+	const previewViews = buildNavigatorTasks(registry, [previewJob], 2_000);
+	const previewRow = flattenNavigatorTree(previewViews, createExpansionState()).find((row) => row.kind === "task");
+	assert.ok(previewRow, "the fixture exposes the detached task row");
+	const previewModel = resolveDetailModel(previewRow, previewViews);
+	assert.equal(previewModel.kind, "task");
+	assert.equal(previewModel.sourceText, taskText, "a detached job's source text keeps the raw control bytes byte-identical");
+}
+// <<< PI-2
+
 // >>> EXT-19 D3: empty source text renders no section; non-task targets carry none
 {
 	const registry = createDispatchRegistry();

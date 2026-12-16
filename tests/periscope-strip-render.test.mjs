@@ -288,6 +288,25 @@ assert.equal(detachedFailedView.settledAt, 60_000, "a settled detached view's se
 const detachedBlankView = views[3];
 assert.equal(detachedBlankView.label, "(detached)", "an empty taskPreview falls back to (detached) instead of a bare header");
 
+// PI-1 idiom on the strip: a detached taskPreview carrying
+// non-whitespace C0 derives a caret-spelled label through the same
+// resolveTaskDisplayLabel chain; the raw bytes never ride the row.
+const controlJob = {
+	id: "job-control",
+	mode: "single",
+	status: "running",
+	agentNames: ["watcher"],
+	taskPreview: "watch\x1b[31mback\bspace\x0eout\x0fsignal\x07stop\x00",
+	startedAt: 1_000,
+};
+const controlView = buildStripTasks(createDispatchRegistry(), [controlJob], 2_000)[0];
+assert.equal(
+	controlView.label,
+	"watch^[[31mback^Hspace^Nout^Osignal^Gstop^@",
+	"a control-bearing detached preview derives its caret-spelled label",
+);
+assert.equal(controlView.label.includes("\x1b"), false, "no raw control byte rides the strip row label");
+
 // --- buildStripTasks: the spawn-time thinking level maps onto the agent chip ---
 
 const levelRegistry = createDispatchRegistry();

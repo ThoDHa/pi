@@ -8,13 +8,17 @@
  * citation's id plus slug summary when the prompt cites one, the
  * first fleet task reference (PREFIX-N or PREFIX-N-M) or the prompt's
  * first words up to a fixed width otherwise, and "(detached)" when
- * both come up empty. Alongside the label resolvers this module hosts
+ * both come up empty. The first-words fallback spells the
+ * non-whitespace C0 control bytes the whitespace collapse cannot
+ * reach as caret notation, so a rendered label never carries a raw
+ * control byte. Alongside the label resolvers this module hosts
  * the helpers the navigator and strip surfaces share: the
  * settled-dispatch count wording and the settled-glyph aggregation
  * over outcome glyphs.
  */
 
 import type { StatusGlyphName } from "../subagent/registry.ts";
+import { escapeControlBytesForDisplay } from "../fence-ask/ask-channel.ts";
 
 /** Fixed upper width for first-words fallback labels, ellipsis included. */
 export const TASK_LABEL_MAX_WIDTH = 60;
@@ -110,16 +114,19 @@ export function findFleetTaskReference(prompt: string): string | null {
  * Label for a dispatch task node from its prompt text: the first
  * resolvable task reference (a PREFIX-N[-M] id under the
  * corroboration gate, see findFleetTaskReference) when present,
- * otherwise the prompt's first words collapsed to single spaces and
- * truncated at TASK_LABEL_MAX_WIDTH on a word boundary with a
- * trailing ellipsis (a single word longer than the width is
- * hard-sliced). An empty or blank prompt yields an empty label.
+ * otherwise the prompt's first words collapsed to single spaces,
+ * their surviving non-whitespace C0 control bytes spelled as caret
+ * notation (the collapse eats the whitespace C0, the spellings count
+ * toward the cap), then truncated at TASK_LABEL_MAX_WIDTH on a word
+ * boundary with a trailing ellipsis (a single word longer than the
+ * width is hard-sliced). An empty or blank prompt yields an empty
+ * label.
  */
 export function resolveTaskLabel(prompt: string): string {
 	const reference = findFleetTaskReference(prompt);
 	if (reference) return reference;
 
-	const collapsed = prompt.replace(/\s+/g, " ").trim();
+	const collapsed = escapeControlBytesForDisplay(prompt.replace(/\s+/g, " ").trim());
 	if (collapsed.length <= TASK_LABEL_MAX_WIDTH) return collapsed;
 	return truncateWithEllipsis(collapsed, TASK_LABEL_MAX_WIDTH);
 }

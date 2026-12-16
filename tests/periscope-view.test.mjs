@@ -2336,6 +2336,25 @@ await withView({ registry: createDispatchRegistry(), detachedJobs: [] }, async (
 	}, stubTui(), dimTaggingTheme);
 }
 
+// PI-2: the prompt section's render boundary caret-spells each source
+// line's C0 bytes inside the dim span while the model keeps the raw
+// text; no raw control byte reaches the frame, the blank-line
+// zero-width convention is unchanged, and a control-only line renders
+// its spellings rather than the blank marker.
+{
+	const registry = createDispatchRegistry();
+	const task = registry.startTask({ mode: "single", prompt: "watch\x1b line\n\n\x07alone", now: 1_000 });
+	registry.startRound(task.id, [{ agent: "worker" }], 1_000);
+	await withView({ registry, detachedJobs: [] }, async (view) => {
+		const frame = view.render(120).join("\n");
+		assert.ok(frame.includes("<dim:watch^[ line>"), "a control-bearing source line renders its caret spelling inside the dim span");
+		assert.ok(frame.includes("<dim:^Galone>"), "a control-only source line renders its spellings rather than the blank-line marker");
+		assert.equal(frame.includes("\x1b"), false, "no raw ESC reaches the frame");
+		assert.equal(frame.includes("\x07"), false, "no raw BEL reaches the frame");
+		assert.ok(frame.includes("\u200b"), "the blank-line zero-width-space convention is unchanged");
+	}, stubTui(), dimTaggingTheme);
+}
+
 // A task whose source text is empty renders no prompt section.
 {
 	const registry = createDispatchRegistry();

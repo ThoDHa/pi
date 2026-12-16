@@ -71,6 +71,55 @@ const sliced = resolveTaskLabel(singleWord);
 assert.equal(sliced.length, TASK_LABEL_MAX_WIDTH);
 assert.ok(sliced.endsWith("…"));
 
+// PI-1 idiom at the label mint: the first-words fallback caret-spells
+// the non-whitespace C0 bytes the whitespace collapse cannot reach, so
+// no raw control byte rides the row label while the spoof signal stays
+// visible, and the collapsed multi-line prompt keeps its space-joined
+// shape.
+const controlPrompt = "watch\x1b[31mback\bspace\x0eout\x0fsignal\x07stop\x00\nnext\tline";
+const controlLabel = resolveTaskLabel(controlPrompt);
+const controlSpellings = [
+	["\x1b", "^["],
+	["\x08", "^H"],
+	["\x0e", "^N"],
+	["\x0f", "^O"],
+	["\x07", "^G"],
+	["\x00", "^@"],
+];
+for (const [rawByte, spelling] of controlSpellings) {
+	assert.equal(controlLabel.includes(rawByte), false, `no raw byte rides the label (${spelling} case)`);
+	assert.equal(controlLabel.includes(spelling), true, `the control byte renders as its caret spelling ${spelling}`);
+}
+assert.equal(
+	controlLabel,
+	"watch^[[31mback^Hspace^Nout^Osignal^Gstop^@ next line",
+	"the collapsed multi-line prompt keeps the space-joined shape with the spellings inline",
+);
+
+// The spellings count toward the width cap: a single word whose escaped
+// form exceeds TASK_LABEL_MAX_WIDTH hard-slices at 60 characters of
+// escaped text, the caret spelling kept whole when it fits in the
+// slice; a slice landing inside a spelling leaves the dangling
+// half-caret, visible and harmless, never a raw byte (the PI-1
+// registry slice's property).
+const spellingAtCapPrompt = "x".repeat(57) + "\x1b" + "y".repeat(10);
+const spellingAtCapLabel = resolveTaskLabel(spellingAtCapPrompt);
+assert.equal(
+	spellingAtCapLabel.length,
+	TASK_LABEL_MAX_WIDTH,
+	"the escaped form is capped at 60 characters with the caret spellings counting toward the cap",
+);
+assert.equal(spellingAtCapLabel.includes("\x1b"), false, "the capped label never carries a raw control byte");
+assert.ok(spellingAtCapLabel.endsWith("^[…"), "the cap keeps the caret spelling whole before the ellipsis");
+
+const spellingCutPrompt = "x".repeat(58) + "\x1b" + "y";
+const spellingCutLabel = resolveTaskLabel(spellingCutPrompt);
+assert.equal(
+	spellingCutLabel,
+	"x".repeat(58) + "^…",
+	"a slice landing inside a spelling leaves the dangling half-caret, no raw byte reconstituted",
+);
+
 // --- resolveTaskLabel: empty edge ---
 
 assertFleetLabel("", "");
