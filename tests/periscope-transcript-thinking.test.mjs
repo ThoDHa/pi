@@ -137,6 +137,22 @@ assert.deepEqual(
 	"the mirrored pair resolves to the later record's thinking the same way",
 );
 
+// --- PI-5: a control-bearing thinking text extracts byte-identically ---
+
+// The transcript feed routes through the same thinkingLines render point
+// as the live buffer, so the model-truthful branch holds here too: the
+// extraction keeps every control byte raw (the render boundary spells
+// it) and both entry points agree byte-identically.
+const controlThinkingText = "spelled\x07 thought\nsecond\x1b line";
+const controlThinkingJsonl = [
+	JSON.stringify(subagentToolResult([result("scout", [thinkingMessage(2_000, [controlThinkingText])])], 2_000)),
+].join("\n");
+assert.deepEqual(
+	extractTranscriptThinking(controlThinkingJsonl, "scout"),
+	{ found: true, entries: [{ at: 2_000, text: controlThinkingText }] },
+	"a control-bearing thinking text extracts byte-identically from the whole-string lookup",
+);
+
 // --- the run window: a slot competes by its own message-timestamp span inside the window; without a qualifier or a competing slot, session-latest fallback ---
 
 const windowedJsonl = [
@@ -532,6 +548,7 @@ const parityCorpus = [
 	["latest-match transcript", jsonl],
 	["thinkingless overwrite", overwrittenByThinkingless],
 	["thinking overwrite mirror", overwriteMirror],
+	["control-bearing thinking", controlThinkingJsonl],
 	["window pair", windowedJsonl],
 	["tolerance boundary", boundaryJsonl],
 	["windowed overwrite", windowedOverwrite],

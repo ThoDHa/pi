@@ -683,7 +683,7 @@ export class NavigatorView implements Focusable {
 			const head = entry.text.slice(0, 32);
 			const sourceLines = entry.text.split("\n");
 			for (const [lineIndex, text] of sourceLines.entries()) {
-				const styled = text.trim() ? theme.italic?.(theme.fg("thinkingText", text)) ?? theme.fg("thinkingText", text) : "\u200b";
+				const styled = text.trim() ? theme.italic?.(theme.fg("thinkingText", escapeControlBytesForDisplay(text))) ?? theme.fg("thinkingText", escapeControlBytesForDisplay(text)) : "\u200b";
 				lines.push({
 					text: styled,
 					key: `thinking:${entry.at}:${entry.text.length}:${head}:${entryIndex}:${lineIndex}`,
@@ -712,6 +712,11 @@ export class NavigatorView implements Focusable {
 			// The model keeps the raw text; this render boundary spells each
 			// line's C0 bytes as caret notation, so no raw control byte
 			// reaches the frame while the printable case renders verbatim.
+			// The same boundary governs the pane's remaining model-authored
+			// text: the activity lines, the thinking lines on both feed paths
+			// (live buffer and transcript), the field values, and the final
+			// result line, so no model-authored control byte reaches the
+			// frame raw anywhere in the detail pane.
 			lines.push({ text: theme.fg("muted", PROMPT_SECTION_LABEL), key: PROMPT_LABEL_LINE_KEY });
 			for (const [lineIndex, sourceLine] of model.sourceText.split("\n").entries()) {
 				lines.push({
@@ -745,7 +750,7 @@ export class NavigatorView implements Focusable {
 		}
 		for (const field of model.fields) {
 			lines.push({
-				text: `${theme.fg("muted", `${field.label}:`)} ${theme.fg("dim", field.value)}`,
+				text: `${theme.fg("muted", `${field.label}:`)} ${theme.fg("dim", escapeControlBytesForDisplay(field.value))}`,
 				key: fieldLineKey(field.label),
 			});
 		}
@@ -764,10 +769,10 @@ export class NavigatorView implements Focusable {
 			for (const entry of activity) {
 				const clock = theme.fg("muted", entry.at ? formatClock(entry.at) : "--:--:--");
 				if (entry.kind === "thinking") {
-					lines.push({ text: `${clock} ${theme.fg("dim", `${THINKING_MARKER} ${entry.text}`)}`, key: activityLineKey(entry) });
+					lines.push({ text: `${clock} ${theme.fg("dim", `${THINKING_MARKER} ${escapeControlBytesForDisplay(entry.text)}`)}`, key: activityLineKey(entry) });
 				} else {
 					lines.push({
-						text: `${clock} ${theme.fg(entry.kind === "toolCall" ? "toolOutput" : "dim", entry.text)}`,
+						text: `${clock} ${theme.fg(entry.kind === "toolCall" ? "toolOutput" : "dim", escapeControlBytesForDisplay(entry.text))}`,
 						key: activityLineKey(entry),
 					});
 				}
@@ -784,7 +789,7 @@ export class NavigatorView implements Focusable {
 		if (model.resultText) {
 			const failed = model.resultText.startsWith("failed");
 			lines.push({
-				text: theme.fg(failed ? "error" : "success", `${failed ? "✗" : "✓"} ${model.resultText}`),
+				text: theme.fg(failed ? "error" : "success", `${failed ? "✗" : "✓"} ${escapeControlBytesForDisplay(model.resultText)}`),
 				key: RESULT_LINE_KEY,
 			});
 		}

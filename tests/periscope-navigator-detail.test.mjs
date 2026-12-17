@@ -368,6 +368,45 @@ assert.equal(resolveDetailModel(orphanRow, tasks).kind, "empty", "a row whose ta
 }
 // <<< PI-2
 
+// >>> PI-5: a control-bearing agent's model keeps every pane-fed member
+// byte-identical raw (the doctrine's model-truthful branch extended to
+// the activity, thinking, error-field, and resultText surfaces; the
+// render boundary spells them, the model stays truthful).
+{
+	const registry = createDispatchRegistry();
+	const activityText = "worker\x07 note";
+	const thinkingText = "quiet\x1b thought\nsecond\x0e line";
+	const errorMessage = "provider\x07 unreachable";
+	const stopReasonText = "error\x07surge";
+	const task = registry.startTask({ mode: "single", prompt: "Task: PI-5 agent fidelity probe", now: 1_000 });
+	registry.startRound(task.id, [{ agent: "worker" }], 1_000);
+	registry.updateAgent(task.id, 1, 0, {
+		status: "failed",
+		finishedAt: 9_000,
+		cwd: "/repo",
+		activity: [{ at: 2_000, kind: "text", text: activityText }],
+		thinkingLog: [{ at: 1_500, text: thinkingText }],
+		result: { exitCode: 1, stopReason: stopReasonText, errorMessage },
+	});
+	const views = buildNavigatorTasks(registry, [], NOW);
+	const expansion = createExpansionState();
+	expansion.completedExpanded = true;
+	let rows = flattenNavigatorTree(views, expansion);
+	toggleNavigatorRow(expansion, rows.find((row) => row.id === "t:task-1"), true);
+	rows = flattenNavigatorTree(views, expansion);
+	toggleNavigatorRow(expansion, rows.find((row) => row.id === "t:task-1:r1"), true);
+	rows = flattenNavigatorTree(views, expansion);
+	const agentRow = rows.find((row) => row.id === "t:task-1:r1:a0");
+	assert.ok(agentRow, "the fixture exposes the settled agent row");
+	const model = resolveDetailModel(agentRow, views);
+	assert.equal(model.kind, "agent");
+	assert.equal(model.activity[0]?.text, activityText, "the resolved model's activity text keeps the raw control bytes byte-identical");
+	assert.equal(model.thinking[0]?.text, thinkingText, "the resolved model's thinking text keeps the raw control bytes byte-identical");
+	assert.equal(model.fields.find((field) => field.label === "error")?.value, errorMessage, "the resolved model's error field value keeps the raw control bytes byte-identical");
+	assert.equal(model.resultText, `failed (${stopReasonText})`, "the resolved model's result text keeps the raw stopReason bytes byte-identical");
+}
+// <<< PI-5
+
 // >>> EXT-19 D3: empty source text renders no section; non-task targets carry none
 {
 	const registry = createDispatchRegistry();

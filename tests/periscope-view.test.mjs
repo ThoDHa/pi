@@ -95,7 +95,7 @@ import { appendFileSync, mkdtempSync, readdirSync, readlinkSync, rmSync, writeFi
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { importPiTui } from "./provision-pi-tui.mjs";
-import { createDispatchRegistry, getSharedDispatchState } from "../extensions/subagent/registry.ts";
+import { createDispatchRegistry, extractActivityLog, getSharedDispatchState } from "../extensions/subagent/registry.ts";
 import { SCROLL_NEW_INDICATOR, viewBodyRows } from "../extensions/periscope/detail-scroll.ts";
 import { buildNavigatorTasks, createExpansionState, flattenNavigatorTree, resolveDetailModel } from "../extensions/periscope/navigator.ts";
 
@@ -2437,5 +2437,142 @@ await withView({ registry: createDispatchRegistry(), detachedJobs: [] }, async (
 	});
 }
 // <<< EXT-19 V3 (exactly fit)
+
+// >>> PI-5: the detail pane's remaining model-authored surfaces caret-spell at the render boundary
+
+// The activity lines: a control-bearing fixture rides the real registry
+// mint (extractActivityLog), whose whitespace collapse eats the
+// whitespace C0 exactly like the label mint while non-whitespace C0
+// survives into entry.text, so the render boundary must spell the
+// survivors in both styled branches (text/toolCall and thinking kinds).
+{
+	const registry = createDispatchRegistry();
+	const task = registry.startTask({ mode: "single", prompt: "Task: PI-5 activity probe", now: 1_000 });
+	registry.startRound(task.id, [{ agent: "worker" }], 1_000);
+	const mintMessages = [
+		{ role: "assistant", timestamp: 1_100, content: [{ type: "text", text: "worker\x07 note" }] },
+		{ role: "assistant", timestamp: 1_200, content: [{ type: "thinking", thinking: "quiet\x1b thought" }] },
+		{ role: "assistant", timestamp: 1_300, content: [{ type: "toolCall", name: "bash", arguments: { command: "rg pattern\x0e" } }] },
+	];
+	registry.updateAgent(task.id, 1, 0, { activity: extractActivityLog(mintMessages) });
+	await withView({ registry, detachedJobs: [] }, async (view) => {
+		view.handleInput(RIGHT);
+		view.handleInput(DOWN);
+		view.handleInput(RIGHT);
+		view.handleInput(DOWN);
+		view.handleInput(RIGHT);
+		view.handleInput(DOWN);
+		assert.equal(view.selectedId, "t:task-1:r1:a0");
+		const frame = view.render(120).join("\n");
+		assert.ok(frame.includes("<dim:worker^G note>"), "a control-bearing text entry renders its caret spelling inside the dim span");
+		assert.ok(frame.includes("<dim:… quiet^[ thought>"), "a thinking-kind entry renders its spellings inside the styled span after the marker");
+		assert.ok(frame.includes("$ rg pattern^N"), "a toolCall entry renders the mint's describeToolCall text with its spellings");
+		assert.equal(frame.includes("\x07"), false, "no raw BEL reaches the frame");
+		assert.equal(frame.includes("\x1b"), false, "no raw ESC reaches the frame");
+		assert.equal(frame.includes("\x0e"), false, "no raw SO reaches the frame");
+	}, stubTui(), dimTaggingTheme);
+}
+
+// The thinking lines on both feed paths: the live buffer and the
+// transcript read route through the same thinkingLines render point, so
+// one fixture pins both. The trim truthiness stays on the raw source
+// line: a blank line keeps the zero-width marker and a control-only
+// line renders its spellings; the scroll keys' anchors (the line keys)
+// stay on the raw text and are never rendered.
+{
+	const dir = mkdtempSync(join(tmpdir(), "pi-navigator-thinking-escape-"));
+	try {
+		const transcriptLine = (thoughts) =>
+			JSON.stringify({
+				type: "message",
+				message: { role: "toolResult", toolName: "subagent", toolCallId: "call_1", content: [], details: { mode: "single", results: [{ agent: "worker", agentSource: "user", task: "probe", exitCode: 0, messages: thoughts.map((text, index) => ({ role: "assistant", timestamp: 2_000 + index, content: [{ type: "thinking", thinking: text }] })), stderr: "", stopReason: "end", usage: { input: 1, output: 1, cacheRead: 0, cacheWrite: 0, cost: 0, contextTokens: 0, turns: 1 } }] } },
+			});
+		const sessionFile = join(dir, "session.jsonl");
+		writeFileSync(sessionFile, [transcriptLine(["transcript\x07 thought"])].join("\n"));
+
+		const registry = createDispatchRegistry();
+		const task = registry.startTask({ mode: "single", prompt: "Task: PI-5 thinking probe", now: 1_000 });
+		registry.startRound(task.id, [{ agent: "worker" }], 1_000);
+		registry.updateAgent(task.id, 1, 0, { status: "done", finishedAt: 9_000, thinkingLog: [{ at: 1_050, text: "spelled\x07thought\n\n\x07" }] });
+		await withView({ registry, detachedJobs: [], sessionFile: () => sessionFile }, async (view) => {
+			view.handleInput(RIGHT);
+			view.handleInput(DOWN);
+			view.handleInput(RIGHT);
+			view.handleInput(DOWN);
+			view.handleInput(RIGHT);
+			view.handleInput(DOWN);
+			assert.equal(view.selectedId, "t:task-1:r1:a0");
+			const liveFrame = view.render(120).join("\n");
+			assert.ok(liveFrame.includes("<i:<think:spelled^Gthought>>"), "a control-bearing live-buffer line renders its spelling inside the thinkingText italic span");
+			assert.ok(liveFrame.includes("<i:<think:^G>>"), "a control-only source line renders its spellings rather than the blank marker");
+			assert.ok(liveFrame.includes("\u200b"), "the blank-line zero-width-space convention is unchanged");
+			assert.equal(liveFrame.includes("\x07"), false, "no raw BEL reaches the live frame");
+
+			view.handleInput("t");
+			await waitForFrame(view, (frame) => frame.includes("<i:<think:transcript^G thought>>"));
+			const transcriptFrame = view.render(120).join("\n");
+			assert.ok(transcriptFrame.includes("<i:<think:transcript^G thought>>"), "the transcript feed path spells its control-bearing thinking inside the same styling");
+			assert.equal(transcriptFrame.includes("\x07"), false, "no raw BEL reaches the transcript frame");
+		}, stubTui(), thinkingTheme);
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+}
+
+// The field values: the model-authored error value spells inside the
+// dim span while every control-free value renders byte-identically (the
+// helper's identity property, so no per-field classification exists).
+{
+	const registry = createDispatchRegistry();
+	const task = registry.startTask({ mode: "single", prompt: "Task: PI-5 fields probe", now: 1_000 });
+	registry.startRound(task.id, [{ agent: "worker" }], 1_000);
+	registry.updateAgent(task.id, 1, 0, {
+		status: "failed",
+		finishedAt: 9_000,
+		cwd: "/repo",
+		result: { exitCode: 1, stopReason: "error", errorMessage: "provider\x07 unreachable" },
+	});
+	await withView({ registry, detachedJobs: [] }, async (view) => {
+		view.handleInput(RIGHT);
+		view.handleInput(DOWN);
+		view.handleInput(RIGHT);
+		view.handleInput(DOWN);
+		view.handleInput(RIGHT);
+		view.handleInput(DOWN);
+		assert.equal(view.selectedId, "t:task-1:r1:a0");
+		const frame = view.render(120).join("\n");
+		assert.ok(frame.includes("error: <dim:provider^G unreachable>"), "a control-bearing error field value renders its spellings inside the dim span");
+		assert.ok(frame.includes("cwd: <dim:/repo>"), "a control-free field value renders byte-identically");
+		assert.equal(frame.includes("\x07"), false, "no raw BEL reaches the frame");
+	}, stubTui(), dimTaggingTheme);
+}
+
+// The result line: the failed determination stays on the raw text (the
+// glyph is a machine decision on a machine-known prefix) while the
+// rendered text spells the provider-authored stopReason's control
+// bytes; the completed line renders unchanged.
+{
+	const registry = createDispatchRegistry();
+	const task = registry.startTask({ mode: "single", prompt: "Task: PI-5 result probe", now: 1_000 });
+	registry.startRound(task.id, [{ agent: "worker" }, { agent: "steady" }], 1_000);
+	registry.updateAgent(task.id, 1, 0, { status: "failed", finishedAt: 9_000, result: { exitCode: 1, stopReason: "error\x07surge" } });
+	registry.updateAgent(task.id, 1, 1, { status: "done", finishedAt: 9_000 });
+	await withView({ registry, detachedJobs: [] }, async (view) => {
+		view.handleInput(RIGHT);
+		view.handleInput(DOWN);
+		view.handleInput(RIGHT);
+		view.handleInput(DOWN);
+		view.handleInput(RIGHT);
+		view.handleInput(DOWN);
+		assert.equal(view.selectedId, "t:task-1:r1:a0");
+		const failedFrame = view.render(120).join("\n");
+		assert.ok(failedFrame.includes("✗ failed (error^Gsurge)"), "a control-bearing stopReason renders the failure line with its spellings");
+		assert.equal(failedFrame.includes("\x07"), false, "no raw BEL reaches the frame");
+		view.handleInput(DOWN);
+		assert.equal(view.selectedId, "t:task-1:r1:a1");
+		assert.ok(view.render(120).join("\n").includes("✓ completed"), "the completed line renders unchanged");
+	}, stubTui(), dimTaggingTheme);
+}
+// <<< PI-5
 
 console.log("periscope-view: all assertions passed");
