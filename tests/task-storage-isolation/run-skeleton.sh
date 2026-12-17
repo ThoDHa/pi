@@ -91,8 +91,10 @@ echo "fixture ready: $FIXTURE"
 echo "=== 2. fixture board (tasks init + one task file) ==="
 export TASKS_SESSION=skeleton-harness
 (cd "$FIXTURE" && TASKS_DIR="$FIXTURE/.tasks" tasks init >/dev/null)
-(cd "$FIXTURE" && TASKS_DIR="$FIXTURE/.tasks" tasks new --id SKEL-1 --name "Sanctioned Verb Target" >/dev/null)
-TASKFILE_BASE="$(cd "$FIXTURE" && find .tasks/current -maxdepth 1 -name 'SKEL-1-*.md' -printf '%f\n' | head -1)"
+# new prints two lines since the ID became system-assigned: the assigned
+# ID first, the operational file path second; captures take the path
+# line's basename so the fixtures never guess the derived prefix.
+TASKFILE_BASE="$(cd "$FIXTURE" && TASKS_DIR="$FIXTURE/.tasks" tasks new --name "Sanctioned Verb Target" | sed -n '2p' | sed 's#.*/##')"
 [[ -n "$TASKFILE_BASE" ]] || fail "fixture task file was not created"
 echo "fixture task file: $TASKFILE_BASE"
 

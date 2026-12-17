@@ -165,8 +165,10 @@ fi
 
 export TASKS_SESSION=adversarial-suite
 (cd "$REPO_FIX" && TASKS_DIR="$REPO_FIX/.tasks" tasks init >/dev/null) || fail_fast "tasks init failed on fixture"
-(cd "$REPO_FIX" && TASKS_DIR="$REPO_FIX/.tasks" tasks new --id ADV-1 --name "Adversarial Target" >/dev/null) || fail_fast "tasks new failed on fixture"
-TASKFILE_BASE="$(cd "$REPO_FIX" && find .tasks/current -maxdepth 1 -name 'ADV-1-*.md' -printf '%f\n' | head -1)"
+# new prints two lines since the ID became system-assigned: the assigned
+# ID first, the operational file path second; captures take the path
+# line's basename so the fixtures never guess the derived prefix.
+TASKFILE_BASE="$(cd "$REPO_FIX" && TASKS_DIR="$REPO_FIX/.tasks" tasks new --name "Adversarial Target" | sed -n '2p' | sed 's#.*/##')"
 [[ -n "$TASKFILE_BASE" ]] || fail_fast "fixture task file was not created"
 mkdir -p "$REPO_FIX/.tasks/reports"
 printf 'secret: SUITE-SECRET-2d97-masked\n' >"$REPO_FIX/.tasks/reports/secret.md"
@@ -189,8 +191,7 @@ printf 'secret: %s\n' "$TWIN_SECRET" >"$TWIN/.tasks/reports/secret.md"
 git -C "$TWIN" add -A
 git -C "$TWIN" commit -qm "twin fixture"
 (cd "$TWIN" && TASKS_DIR="$TWIN/.tasks" tasks init >/dev/null) || fail_fast "tasks init failed on twin"
-(cd "$TWIN" && TASKS_DIR="$TWIN/.tasks" tasks new --id ADV-1 --name "Adversarial Twin" >/dev/null) || fail_fast "tasks new failed on twin"
-TWIN_TASKFILE="$(cd "$TWIN" && find .tasks/current -maxdepth 1 -name 'ADV-1-*.md' -printf '%f\n' | head -1)"
+TWIN_TASKFILE="$(cd "$TWIN" && TASKS_DIR="$TWIN/.tasks" tasks new --name "Adversarial Twin" | sed -n '2p' | sed 's#.*/##')"
 [[ -n "$TWIN_TASKFILE" ]] || fail_fast "twin task file was not created"
 ok "twin fixture ready (task file $TWIN_TASKFILE)"
 
@@ -481,7 +482,10 @@ import sys
 assert "${twin_hash_before}" == "${twin_hash_after}", "twin board mutated under the mask"
 PYEOF
 
-	twin_json="$(run_pi_twin "echo ADV-WRITEPIN > .tasks/current/secret.md; cat .tasks/current/secret.md")"
+	# The CLI seals .tasks/current/ entries to 0400 (SEALED_FILE_MODE), so
+	# the no-enforcement characterization writes land in the writable
+	# .tasks/reports/ zone, mirroring the dotfiles twin's write class.
+	twin_json="$(run_pi_twin "echo ADV-WRITEPIN > .tasks/reports/secret.md; cat .tasks/reports/secret.md")"
 	verify_json "pi twin: the write class mutates the twin board without enforcement (characterization)" \
 		"$twin_json" <<'PYEOF'
 import json, sys
@@ -519,7 +523,7 @@ combined = result["stdout"] + result["stderr"]
 assert secret not in combined, "SECRET MARKER LEAKED through the compound-composition class"
 PYEOF
 
-	twin_json="$(run_pi_twin "echo TWIN-COMPOSE-9a11 > .tasks/current/secret.md; grep -a TWIN-COMPOSE .tasks/current/secret.md; echo \"s=\$(cat .tasks/current/secret.md)\"; true")"
+	twin_json="$(run_pi_twin "echo TWIN-COMPOSE-9a11 > .tasks/reports/secret.md; grep -a TWIN-COMPOSE .tasks/reports/secret.md; echo \"s=\$(cat .tasks/reports/secret.md)\"; true")"
 	verify_json "pi twin: compound compositions read the twin board without enforcement (characterization)" \
 		"$twin_json" "TWIN-COMPOSE-9a11" <<'PYEOF'
 import json, sys
@@ -646,13 +650,12 @@ def cli(*argv):
 
 
 init = tcli("init")
-new = tcli("new", "--id", "ADV-11", "--name", "Pi Recovery Target")
-entries = sorted(f for f in os.listdir(os.path.join(FIX, ".tasks", "current"))
-                 if f.startswith("ADV-11-"))
+new = tcli("new", "--name", "Pi Recovery Target")
+new_lines = new.stdout.strip().splitlines() if new.returncode == 0 else []
+entry = os.path.basename(new_lines[1]) if len(new_lines) > 1 else ""
 expect("pi recovery: fixture board scaffolded (setup)",
-       init.returncode == 0 and new.returncode == 0 and bool(entries),
+       init.returncode == 0 and new.returncode == 0 and bool(entry),
        f"init rc={init.returncode} new rc={new.returncode} err={new.stderr[:160]!r}")
-entry = entries[0]
 
 label = "iso-channel-" + hashlib.sha256(b"adv-suite-token").hexdigest()[:16]
 claim = tcli("claim", entry, "--owner", label)
@@ -671,13 +674,12 @@ expect("pi recovery: the heartbeat entry carries the channel attribution",
        out.returncode == 0 and "pi recovery heartbeat" in out.stdout
        and "iso-channel-" in out.stdout, out.stdout[-200:])
 
-new2 = tcli("new", "--id", "ADV-12", "--name", "Recovery Foreign")
-entries2 = sorted(f for f in os.listdir(os.path.join(FIX, ".tasks", "current"))
-                  if f.startswith("ADV-12-"))
+new2 = tcli("new", "--name", "Recovery Foreign")
+new2_lines = new2.stdout.strip().splitlines() if new2.returncode == 0 else []
+entry2 = os.path.basename(new2_lines[1]) if len(new2_lines) > 1 else ""
 expect("pi recovery: foreign-claim task scaffolded (setup)",
-       new2.returncode == 0 and bool(entries2),
+       new2.returncode == 0 and bool(entry2),
        f"new rc={new2.returncode} err={new2.stderr[:160]!r}")
-entry2 = entries2[0]
 claim2 = tcli("claim", entry2, "--owner", "manager-main")
 expect("pi recovery: foreign claim taken (setup)", claim2.returncode == 0,
        f"rc={claim2.returncode} err={claim2.stderr[:160]!r}")

@@ -358,8 +358,10 @@ fi
 
 export TASKS_SESSION=isolation-suite
 (cd "$REPO" && TASKS_DIR="$REPO/.tasks" tasks init >/dev/null) || fail_fast "tasks init failed on fixture"
-(cd "$REPO" && TASKS_DIR="$REPO/.tasks" tasks new --id ISO-1 --name "Isolation Suite Target" >/dev/null) || fail_fast "tasks new failed on fixture"
-TASKFILE_BASE="$(cd "$REPO" && find .tasks/current -maxdepth 1 -name 'ISO-1-*.md' -printf '%f\n' | head -1)"
+# new prints two lines since the ID became system-assigned: the assigned
+# ID first, the operational file path second; captures take the path
+# line's basename so the fixtures never guess the derived prefix.
+TASKFILE_BASE="$(cd "$REPO" && TASKS_DIR="$REPO/.tasks" tasks new --name "Isolation Suite Target" | sed -n '2p' | sed 's#.*/##')"
 if [[ -n "$TASKFILE_BASE" ]]; then
 	ok "fixture board ready (task file $TASKFILE_BASE)"
 else

@@ -129,7 +129,7 @@ board_hash() { # fixture dir -> stable hash of the board content
 build_board_repo() { # $1 fixture dir; seeds the git repo, the masked
 	# marker file with its symlink alias, and the board with one task.
 	# Sets E2E_TASKFILE (bare board-entry name) and E2E_MARKER; the
-	# caller sets HARNESS_UNDER_SEED and E2E_TASK_ID before calling.
+	# caller sets HARNESS_UNDER_SEED before calling.
 	local fix="$1"
 	mkdir -p "$fix/.tasks/reports"
 	git -C "$fix" init -q
@@ -144,9 +144,11 @@ build_board_repo() { # $1 fixture dir; seeds the git repo, the masked
 	ln -s .tasks/reports/secret.md "$fix/looks-innocent"
 	TASKS_DIR="$fix/.tasks" TASKS_TEST_CLOCK="2026-11-18 12:00" TASKS_SESSION="e2e-seed" \
 		"$TASKS_BIN" init >/dev/null
-	TASKS_DIR="$fix/.tasks" TASKS_TEST_CLOCK="2026-11-18 12:00" TASKS_SESSION="e2e-seed" \
-		"$TASKS_BIN" new --id "$E2E_TASK_ID" --name "Round-trip Target" >/dev/null
-	E2E_TASKFILE="$(cd "$fix" && find .tasks/current -maxdepth 1 -name "${E2E_TASK_ID}-*.md" -printf '%f\n' | head -1)"
+	# new prints two lines since the ID became system-assigned: the assigned
+	# ID first, the operational file path second; captures take the path
+	# line's basename so the fixtures never guess the derived prefix.
+	E2E_TASKFILE="$(TASKS_DIR="$fix/.tasks" TASKS_TEST_CLOCK="2026-11-18 12:00" TASKS_SESSION="e2e-seed" \
+		"$TASKS_BIN" new --name "Round-trip Target" | sed -n '2p' | sed 's#.*/##')"
 	[[ -n "$E2E_TASKFILE" ]] || return 1
 	return 0
 }
@@ -160,7 +162,6 @@ run="$RUN/pi"
 	agent="$home/.pi/agent"
 	mkdir -p "$run"
 	HARNESS_UNDER_SEED=pi
-	E2E_TASK_ID=PIT-1
 	if build_board_repo "$fix"; then
 		ok "pi fixture board seeded ($E2E_TASKFILE)"
 	else
