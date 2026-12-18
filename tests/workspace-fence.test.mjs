@@ -2271,6 +2271,29 @@ try {
 	check("watch find -exec passes (the documented wrapper residual)", (await bashGate({ input: { command: "watch find inside -exec rm {} \\;" } })).action, "pass");
 	check("find -fprint stays pass beside the -fprintf ask (the -f/-fprintf prefix boundary, the writer twin)", (await bashGate({ input: { command: "find inside -fprint inside/f.txt" } })).action, "pass");
 	check("find -print0 stays pass beside the -printf ask (the emitter twin)", (await bashGate({ input: { command: "find inside -print0" } })).action, "pass");
+	// PI-18: the executor-payload reach. The arm mirrors the EXT-60 git
+	// payload arm: when the walk re-splits executor payload pieces, the
+	// find floor consults each payload token's piece stream, so a find
+	// spelling riding inside a bash -c or eval payload asks on its
+	// first action flag, the residual class the PI-12 worker flagged.
+	// The strip inside findActionFlagAsk is self-contained
+	// (bindsLeadingDuration false, the git arm's own posture), so a
+	// nested interposer and its duration strip inside the payload too.
+	// Red-first observed at base d3ac203: every ask, title, and block
+	// pin below passed at base (the shapes rode their pre-PI-12 pass);
+	// the no-flag control and the cross-token residual held. The
+	// mirrored boundary stays pinned: the cross-token executor payload
+	// (each word its own argument token) keeps its pass, the same
+	// residual git's floor records.
+	check("bash -c with a find payload carrying -exec asks (the executor-payload stream keeps the action-flag floor)", (await bashGate({ input: { command: 'bash -c "find inside -exec rm {} \\;"' } })).action, "ask");
+	check("bash -c with a find payload carrying -printf asks", (await bashGate({ input: { command: "bash -c 'find inside -printf \"%p\\n\"'" } })).action, "ask");
+	check("eval with a find payload carrying -exec asks", (await bashGate({ input: { command: 'eval "find inside -exec rm {} \\;"' } })).action, "ask");
+	check("bash -c with a nested-interposer find payload carrying -exec asks (the payload's own strip consumes the wrapper and duration)", (await bashGate({ input: { command: 'bash -c "timeout 5 find inside -exec rm {} \\;"' } })).action, "ask");
+	check("bash -c with a find payload without an action flag passes (the floor keys on the family, not the wrapper)", (await bashGate({ input: { command: 'bash -c "find inside -print"' } })).action, "pass");
+	check("the cross-token executor payload passes (the mirrored git residual, each word its own argument token)", (await bashGate({ input: { command: 'bash -c find inside -exec rm {} \\;' } })).action, "pass");
+	check("the floored payload spelling blocks headless (the fail-closed family's shape)", (await bashGate({ input: { command: 'bash -c "find inside -exec rm {} \\;"' }, hasUI: false })).action, "block");
+	checkContains("the payload ask names the flag spelling", (await bashGate({ input: { command: 'bash -c "find inside -exec rm {} \\;"' } })).title, '"-exec"');
+	checkContains("the payload ask names the walked-tree execution", (await bashGate({ input: { command: 'bash -c "find inside -exec rm {} \\;"' } })).title, "executes an arbitrary command over the walked tree");
 	check("git ls-files substitutes", (await bashGate({ input: { command: "echo $(git ls-files)" } })).action, "pass");
 	check("git ls-files substitutes with a plain in-scope pathspec", (await bashGate({ input: { command: "echo $(git ls-files inside)" } })).action, "pass");
 	check("other git subcommands ask", (await bashGate({ input: { command: "echo $(git status --short)" } })).action, "ask");

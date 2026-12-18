@@ -260,11 +260,14 @@ export interface BashScanResult {
 	 * never saw, so the consumer asks with this detail. The consulted
 	 * streams are the top-level find identity and interposer-stripped
 	 * streams whose stripped spelling reaches find (the same strip the
-	 * EXT-60 git ask runs). The executor-payload piece streams the git
-	 * floor consults are not consulted here, a recorded residual: a
-	 * find spelling riding inside an executor payload keeps its
-	 * pre-PI-12 pass (bash -c "find inside -exec rm {} \\;"), the one
-	 * uncovered class the git floor models and this floor does not.
+	 * EXT-60 git ask runs) and, at executor shapes, the per-token
+	 * executor-payload piece streams the git floor consults (PI-18,
+	 * the git arm's exact mirror), so a find spelling riding inside a
+	 * bash -c or eval payload asks on its first action flag and the
+	 * trigger segment names the wrapping command node. The mirrored
+	 * boundary stays: a payload whose words are separate argument
+	 * tokens (bash -c find inside -exec rm {} \;) keeps its pass, the
+	 * same cross-token residual the git floor records.
 	 * Optional like the other provenance fields so suite scan
 	 * injections stay valid; an absent value reads as null.
 	 */
@@ -3258,8 +3261,13 @@ function gitColonMagicPathspecAsk(bindsLeadingDuration: boolean, words: string[]
  * interposer spellings (timeout -k 5, nice -n 5), composite durations
  * (timeout 1h30m), and wrappers outside the vocabulary (watch find
  * passes; sudo is caught by the superuser danger floor, not this
- * walk). Executor-payload piece streams are not consulted, the
- * recorded residual the git floor models and this floor does not.
+ * walk). Executor-payload piece streams ride through the same walk
+ * (PI-18): the handleCommand payload arm passes one re-split payload
+ * token's pieces with bindsLeadingDuration false, so the strip is
+ * self-contained and a nested interposer plus its duration strip
+ * inside the payload too. The mirrored boundary: a payload whose
+ * words are separate argument tokens stays uncovered, the same
+ * cross-token residual the git floor records.
  */
 function findActionFlagAsk(bindsLeadingDuration: boolean, words: string[]): string | null {
 	let index = 0;
@@ -3536,7 +3544,15 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 	// classification consults too, so no separate find vocabulary can
 	// drift. The allowed families are prefix-disjoint from every list
 	// entry (-print, -print0, -fprint, -fprint0, -fls, -delete), the
-	// pinned boundary that keeps their pass.
+	// pinned boundary that keeps their pass. At executor shapes the
+	// third arm below mirrors the EXT-60 git payload arm (PI-18): each
+	// re-split payload token's piece stream consults the same walk with
+	// bindsLeadingDuration false, so a find spelling riding inside a
+	// bash -c or eval payload asks on its first action flag and the
+	// trigger segment names the wrapping command node. The mirrored
+	// boundary: a payload whose words are separate argument tokens
+	// (bash -c find inside -exec rm {} \;) keeps its pass, the same
+	// cross-token residual git's floor records.
 	if (acc.findActionAsk === null) {
 		if (identity === "find") {
 			for (let i = 0; i < argTokens.length; i++) {
@@ -3551,6 +3567,16 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 			if (ask !== null) {
 				acc.findActionAsk = ask;
 				recordTriggerSegment(acc, "findAction", node.text);
+			}
+		}
+		if (acc.executor && acc.findActionAsk === null) {
+			for (const token of argTokens) {
+				const ask = findActionFlagAsk(false, token.pieces);
+				if (ask !== null) {
+					acc.findActionAsk = ask;
+					recordTriggerSegment(acc, "findAction", node.text);
+					break;
+				}
 			}
 		}
 	}

@@ -1956,9 +1956,12 @@ function bashDangerClassSuffix(scan: BashScanResult): string {
  * terminator executes an arbitrary command over the walked tree
  * whose payload the scan cannot see through, the synthesis family
  * -printf/-fprintf processes byte escapes that can synthesize path
- * spellings the operand gate never saw; a find spelling riding
- * inside an executor payload keeps its pass, the recorded residual
- * the git floor models and this floor does not);
+ * spellings the operand gate never saw; at executor shapes a find
+ * spelling riding inside a bash -c or eval payload asks through the
+ * payload's own piece stream (PI-18, the git floor's payload arm
+ * mirrored); the mirrored boundary keeps its pass: a payload whose
+ * words are separate argument tokens stays uncovered, the same
+ * cross-token residual the git floor records);
  * an assignment or env spelling carrying
  * a hijackable execution vector (the pinned floor: PROMPT_COMMAND,
  * BASH_ENV, ZDOTDIR, ENV, LD_PRELOAD, LD_AUDIT, LD_LIBRARY_PATH, PS4,
