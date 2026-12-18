@@ -3963,18 +3963,156 @@ try {
 	// EXT-68 refusal side: value-carrying and unlisted spellings keep
 	// the collapse (a value the table does not model can be a file the
 	// tool opens, and positional roles shift under unmodeled flag
-	// accounting), the awk interpreter-code disproof keeps its refusal,
-	// and an rg-only spelling degrades to the collapse (the fail-closed
-	// drift property the table carries for rg).
+	// accounting), the awk table carries the same drift doctrine on its
+	// own unlisted spellings (the PI-10 ruling), and an rg-only spelling
+	// degrades to the collapse (the fail-closed drift property the table
+	// carries for rg).
 	check(
 		"an unlisted grep value flag still collapses (the -m spelling)",
 		(await bashGate({ input: { command: "grep -m 3 '/x/pattern' inside/file.txt" } })).action,
 		"ask",
 	);
 	check(
-		"awk stays unmodeled on a path-like script operand (the interpreter-code disproof)",
+		"the awk program operand passes as role-argument data (the PI-10 ruling, the sed EXT-34 posture)",
 		(await bashGate({ input: { command: "awk '/^cmd_set\\(\\)/ { print }' inside/file.txt" } })).action,
+		"pass",
+	);
+	check(
+		"the awk exec guard reverts a system() program to the unmodeled ask (the EXT-52 disproof bounded)",
+		(await bashGate({ input: { command: "awk 'BEGIN { system(\"cat /etc/passwd\") }' inside/file.txt" } })).action,
 		"ask",
+	);
+	check(
+		"the awk exec guard reverts the pipe-to-command program to the unmodeled ask",
+		(await bashGate({ input: { command: "awk '{ print $1 | \"cat /etc/passwd\" }' inside/file.txt" } })).action,
+		"ask",
+	);
+	check(
+		"the awk exec guard reverts the quoted-input-pipe program to the unmodeled ask",
+		(await bashGate({ input: { command: "awk 'BEGIN { \"cat /etc/passwd\" | getline l; print l }' inside/file.txt" } })).action,
+		"ask",
+	);
+	check(
+		"the awk exec guard reverts the coprocess pipe form to the unmodeled ask",
+		(await bashGate({ input: { command: "awk 'BEGIN { \"cat /etc/passwd\" |& getline l; print l }' inside/file.txt" } })).action,
+		"ask",
+	);
+	check(
+		"an awk regex alternation pipe stays data (the guard probes quoted exec shapes, not every pipe byte)",
+		(await bashGate({ input: { command: "awk '/^re|alt/ { print }' inside/file.txt" } })).action,
+		"pass",
+	);
+	// the awk flag surface (PI-10): -e/--source program-text values stay
+	// data in every spelling, -f/--file values extract as real file
+	// operands with their provenance phrase, -v/--assign and
+	// -F/--field-separator values and identifier-anchored assignment
+	// operands are data awk never opens, `--` keeps positional
+	// accounting, and every unlisted flag spelling collapses to the
+	// current extraction so the slash-leading program asks again
+	check(
+		"the awk -e program-text value extracts no operand (the file keeps extracting)",
+		JSON.stringify((await scan("awk -e '/^re/ { print }' inside/file.txt")).operands),
+		JSON.stringify(["inside/file.txt"]),
+	);
+	check(
+		"the awk glued -e program-text value extracts no operand",
+		JSON.stringify((await scan("awk -e'/^re/{print}' inside/file.txt")).operands),
+		JSON.stringify(["inside/file.txt"]),
+	);
+	check(
+		"the awk --source= program-text value extracts no operand",
+		JSON.stringify((await scan("awk --source='/^re/ { print }' inside/file.txt")).operands),
+		JSON.stringify(["inside/file.txt"]),
+	);
+	check(
+		"the awk -f program-file value extracts as the real file operand it is (out-of-scope asks, the sed -f pair)",
+		(await bashGate({ input: { command: `awk -f ${outsideDir}/fence.md inside/file.txt` } })).action,
+		"ask",
+	);
+	check(
+		"an in-scope awk -f program file passes",
+		(await bashGate({ input: { command: "awk -f prog.awk inside/file.txt" } })).action,
+		"pass",
+	);
+	check(
+		"the awk separated -f value pushes the file operand with the program-file provenance",
+		JSON.stringify((await scan("awk -f /etc/prog.awk inside/file.txt")).operandPositions["/etc/prog.awk"]),
+		JSON.stringify("an awk program-file flag value"),
+	);
+	check(
+		"the awk glued -f value pushes its file slice as an operand",
+		JSON.stringify((await scan("awk -f/etc/prog.awk '{print}' inside/file.txt")).operands),
+		JSON.stringify(["/etc/prog.awk", "inside/file.txt"]),
+	);
+	check(
+		"the awk --file= value pushes its file slice as an operand",
+		JSON.stringify((await scan("awk --file=/etc/prog.awk '{print}' inside/file.txt")).operands),
+		JSON.stringify(["/etc/prog.awk", "inside/file.txt"]),
+	);
+	check(
+		"the awk -v assignment value extracts no operand (awk never opens a -v value)",
+		JSON.stringify((await scan("awk -v x=/etc/passwd -F: '{print}' inside/file.txt")).operands),
+		JSON.stringify(["inside/file.txt"]),
+	);
+	check(
+		"the awk glued -v and -F values extract no operand",
+		JSON.stringify((await scan("awk -vx=/etc/passwd -F: '{print}' inside/file.txt")).operands),
+		JSON.stringify(["inside/file.txt"]),
+	);
+	check(
+		"the awk --assign= and --field-separator= values extract no operand",
+		JSON.stringify((await scan("awk --assign=x=/etc/passwd --field-separator=: '{print}' inside/file.txt")).operands),
+		JSON.stringify(["inside/file.txt"]),
+	);
+	check(
+		"an awk assignment operand carrying an out-of-scope path passes (awk never opens an assignment-shaped operand)",
+		JSON.stringify((await scan("awk '{print}' var=/etc/passwd inside/file.txt")).operands),
+		JSON.stringify(["inside/file.txt"]),
+	);
+	check(
+		"a ./-spelled awk operand stays a file operand (gawk's var=value escape hatch)",
+		JSON.stringify((await scan("awk '{print}' ./x=y")).operands),
+		JSON.stringify(["./x=y"]),
+	);
+	check(
+		"a ./-spelled awk operand outside scope still gates",
+		(await bashGate({ input: { command: `awk '{print}' ${outsideDir}/x=y` } })).action,
+		"ask",
+	);
+	check(
+		"the awk unlisted flag collapse re-arms the program ask (the -i spelling)",
+		(await bashGate({ input: { command: "awk -i '/^re/ { print }' inside/file.txt" } })).action,
+		"ask",
+	);
+	check(
+		"the awk unlisted flag collapse re-arms the program ask (the -W spelling)",
+		(await bashGate({ input: { command: "awk -W compat '/^re/ { print }' inside/file.txt" } })).action,
+		"ask",
+	);
+	check(
+		"the awk unlisted flag collapse covers a cluster outside the single-flag glue (the -in spelling)",
+		(await bashGate({ input: { command: "awk -in '/^re/ { print }' inside/file.txt" } })).action,
+		"ask",
+	);
+	check(
+		"the awk -- separator keeps the program positional skipped and the file extracting",
+		JSON.stringify((await scan("awk -- '/^re/ { print }' inside/file.txt")).operands),
+		JSON.stringify(["inside/file.txt"]),
+	);
+	// the awk ruled residual, pinned with its census rationale so the
+	// pass is never silent (PI-10): program-embedded opens (getline and
+	// print redirection targets) stay ungated by the ruling, the sed
+	// script-target class; the exec-bearing subset keeps asking through
+	// the guard
+	check(
+		"the awk getline redirection residual passes as ruled (the program-embedded open is the recorded residual)",
+		(await bashGate({ input: { command: "awk 'BEGIN { while ((getline l < \"/etc/passwd\") > 0) print l }' inside/file.txt" } })).action,
+		"pass",
+	);
+	check(
+		"the awk print redirection residual passes as ruled (the program-embedded write is the recorded residual)",
+		(await bashGate({ input: { command: "awk '{ print > \"/etc/passwd\" }' inside/file.txt" } })).action,
+		"pass",
 	);
 	check(
 		"an rg-only flag spelling keeps collapsing (the fail-closed drift)",
@@ -4019,19 +4157,19 @@ try {
 		"pass",
 	);
 
-	// the unmodeled fallback: printf and awk stay unmodeled with the
-	// recorded reasons (format synthesis escapes, interpreter code), and
-	// git keeps the unmodeled extraction posture for its pathspec
-	// operands (EXT-60 modeled only its message-verb values, pinned
-	// beside the pass class), so path-like arguments keep the current
-	// extraction, pinned per command
+	// the unmodeled fallback: printf stays unmodeled with the recorded
+	// reason (format synthesis escapes), and git keeps the unmodeled
+	// extraction posture for its pathspec operands (EXT-60 modeled only
+	// its message-verb values, pinned beside the pass class), so
+	// path-like arguments keep the current extraction, pinned per
+	// command
 	check(
 		"printf stays unmodeled (its arguments keep extracting)",
 		JSON.stringify((await scan(`printf '%s\\n' ${outsideDir}/fence.md`)).operands),
 		JSON.stringify([`${outsideDir}/fence.md`]),
 	);
 	check(
-		"awk stays unmodeled (its arguments keep extracting)",
+		"awk program text passes as data (the file operand still extracts and gates)",
 		JSON.stringify((await scan(`awk '{print}' ${outsideDir}/fence.md`)).operands),
 		JSON.stringify([`${outsideDir}/fence.md`]),
 	);

@@ -252,11 +252,15 @@
  * lone assignment, while prefix spellings gate on the extracted
  * value. Mechanism gaps that need cross-call state: a bare export,
  * declare, or typeset of a vector name without a value, read NAME,
- * and a nested command-env wrapper. The pattern-first skip covers
- * sed only (the EXT-34 closure): the wider family of data-bearing
- * operands whose text looks like a path - grep/rg/awk pattern
- * positionals, cut and tr delimiters - surfaces as operands and asks
- * (over-ask direction) until their own role machines join. Executor
+ * and a nested command-env wrapper. The pattern-first skip covers sed
+ * and the awk program operand (the EXT-34 closure and the PI-10
+ * ruling): the wider family of data-bearing operands whose text looks
+ * like a path - grep/rg pattern positionals, cut and tr delimiters -
+ * surfaces as operands and asks (over-ask direction) until their own
+ * role machines join. The awk ruling records its own residual: the
+ * exempted program's embedded opens (getline and print redirection
+ * targets) and non-guarded execs (the indirect system(var) corner)
+ * stay ungated, the sed script targets' class. Executor
  * and wrapper recognition remains a modeled-shape list, not a proof:
  * invocation spellings outside the pinned classes may pass, the
  * pinned classes are the contract, and no closure beyond them is

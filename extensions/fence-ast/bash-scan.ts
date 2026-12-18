@@ -82,7 +82,11 @@
  * performs either (the corrected bound: the sed script argument is not
  * shell-executed and not path-extracted, while the sed script write and
  * read targets stay the documented pre-existing EXT-34 residual, their
- * modeling captured as deferred work). The v1 vocabulary: sed (ported
+ * modeling captured as deferred work). The PI-10 user ruling
+ * (2026-12-17) carves the awk program operand out of the proof bound by
+ * decision: its program-embedded access is interpreter code the fence
+ * does not model, the ruled residual recorded below, revisitable
+ * through a deferred awk sub-language analysis. The v1 vocabulary: sed (ported
  * verbatim), grep and rg pattern positionals plus -e and --regexp
  * values (matched text, never opened; -f and --file values are real
  * file reads and extract; any unlisted flag spelling collapses the
@@ -110,13 +114,28 @@
  * operand keeps extracting and gating exactly as before (the confirmed
  * boundary), and a colon-leading magic pathspec asks family-wide
  * because it can spell the repository root the scan cannot resolve;
- * printf and awk stay unmodeled with the recorded reasons (format
- * synthesis escapes, interpreter code). The
+ * and awk joins by the PI-10 user ruling (2026-12-17): the program
+ * operand and -e/--source values are role-argument data (the sed
+ * EXT-34 posture), -f/--file values extract as program-file operands,
+ * -v/--assign and -F/--field-separator values and identifier-anchored
+ * assignment operands are data awk never opens, the exec-bearing
+ * program subset (the system( call form, the quoted pipe-to-command
+ * forms) reverts the command to the unmodeled posture through the
+ * guard (which asks when the program or another operand carries
+ * path-like bytes), and every unlisted flag spelling collapses the
+ * whole command to the
+ * current extraction (the grep drift doctrine: gawk's unmodeled value
+ * flags name real files the tool opens); printf stays unmodeled with
+ * the recorded reason (format
+ * synthesis escapes). The
  * 2026-11-29 23:50 user directive is the acceptance driver: fencing
  * matches command plus file path, so a path reference in a data-
  * argument position passes while a real operand position gates. The
- * pattern over-ask class narrows to awk, printf, and the unmodeled
- * remainder, stated in the header residual.
+ * pattern over-ask class narrows to printf and the unmodeled
+ * remainder; the awk residual the ruling records: program-embedded
+ * opens (getline and print redirection targets) and non-guarded execs
+ * (the indirect system(var) corner) stay ungated, the sed script
+ * targets' own class, stated in the header residual.
  *
  * The stdin-script seam extends to pipe-fed and xargs-fed streams
  * (EXT-52-1): when a pipeline carries a stdin-script identity stage or
@@ -2422,6 +2441,167 @@ const CUT_SPEC_FLAGS: ReadonlySet<string> = new Set(["-d", "-f", "-b", "-c"]);
 const CUT_SPEC_LONG_FLAGS: ReadonlySet<string> = new Set(["--delimiter", "--fields", "--bytes", "--characters"]);
 
 /**
+ * The provenance phrase for an awk program-file flag value (a real file
+ * read; PI-10).
+ */
+const AWK_PROGRAM_FILE_POSITION = "an awk program-file flag value";
+
+/**
+ * awk's argument roles (PI-10, the ruled awk program class). The ruling
+ * follows the sed EXT-34 posture: the program operand and -e/--source
+ * values are role-argument data the fence never opens, so the confirmed
+ * live false positive (`awk '/^re/ { print }' file` asking on the
+ * slash-leading program text) passes. The proof: the program text is
+ * interpreter code awk consumes as data; bash never opens it, and the
+ * single-quoted spelling carries no bash expansion. The ruled surface:
+ *
+ * - The first positional that is neither assignment-shaped nor a flag is
+ *   the program text (POSIX: absent -e and -f, the first operand is the
+ *   program) and extracts nothing.
+ * - The -e/--source values in separated, glued, and =-joined spellings
+ *   are program text and extract nothing.
+ * - An operand matching the identifier-anchored assignment shape
+ *   (^[A-Za-z_][A-Za-z_0-9]*=) is assignment data awk itself never
+ *   opens, and extracts nothing; a ./-spelled operand keeps its slash
+ *   and stays a file operand (gawk's documented escape hatch for a file
+ *   literally named var=value).
+ * - `--` ends option processing with positional accounting unchanged
+ *   (the first positional is still the program when none was given).
+ * - Fail-closed drift follows the grep doctrine, not sed's: any flag
+ *   spelling outside the modeled set collapses the whole command to the
+ *   current extraction (null), because gawk's unmodeled value flags name
+ *   real files the tool opens (-i source files, -l extensions, -o
+ *   pretty-print output, -W options, the obsolete -mf/-mr) and
+ *   positional roles shift under flag accounting the table does not
+ *   carry. A cluster is modeled only as single-flag glue (one value-flag
+ *   letter followed by its value); any other cluster collapses.
+ *
+ * The exec guard (the EXT-52 interpreter-code disproof bounded): awk
+ * program text can execute (the POSIX-core system() function, the
+ * pipe-to-command forms), so the exempted program bytes are probed for
+ * an anchored system( call form and the quoted pipe-to-command shapes,
+ * and a program carrying one does not earn the exemption: the command
+ * reverts to the unmodeled posture, the fail-safe side, which asks
+ * when the program or another operand carries path-like bytes. The
+ * probe is a
+ * lexical test in the raw-dollar-backstop precedent: its false-positive
+ * direction is over-ask (a program whose string literal merely mentions
+ * system( asks; the remedy is approving interactively or moving the
+ * program into a -f file, which stays a file operand and gates), and
+ * its false-negative direction is the recorded residual: an indirect
+ * system(var) call with the command assembled from -v values or input
+ * data passes, the program-semantic indirection corner, symmetrical to
+ * sed's documented script-target residual. Program-embedded opens
+ * (getline and print redirection targets) pass ungated by the same
+ * ruling and stay pinned as the residual class, never silent.
+ */
+const AWK_EXEC_GUARD_SYSTEM_CALL = /\bsystem\s*\(/;
+const AWK_EXEC_GUARD_PIPE_COMMAND = /(?:["']\s*\|&?)|(?:\|\s*&?\s*["'])/;
+
+/** The identifier-anchored operand-assignment shape: var=value with a leading identifier name, the operand awk itself never opens. */
+const AWK_ASSIGNMENT_OPERAND = /^[A-Za-z_][A-Za-z_0-9]*=/;;
+
+function awkArgRoles(argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
+	const roles: ArgExtractionRole[] = argTokens.map(() => ({ extract: true, extraPieces: [], position: null }));
+	let explicitProgram = false;
+	let programPositionalSkipped = false;
+	let endOfFlags = false;
+	let pending: "source" | "program-file" | "assign" | "field" | null = null;
+	const programTexts: string[] = [];
+	for (let i = 0; i < argTokens.length; i++) {
+		const text = argTokens[i].text;
+		if (pending !== null) {
+			if (pending === "program-file") roles[i].position = AWK_PROGRAM_FILE_POSITION;
+			else {
+				roles[i].extract = false;
+				if (pending === "source") programTexts.push(text);
+			}
+			pending = null;
+			continue;
+		}
+		if (!endOfFlags && text.length > 1 && text.startsWith("-")) {
+			if (text === "--") {
+				endOfFlags = true;
+				roles[i].extract = false;
+				continue;
+			}
+			if (text === "-e" || text === "--source") {
+				roles[i].extract = false;
+				explicitProgram = true;
+				pending = "source";
+				continue;
+			}
+			if (text === "-f" || text === "--file") {
+				roles[i].extract = false;
+				explicitProgram = true;
+				pending = "program-file";
+				continue;
+			}
+			if (text === "-v" || text === "--assign") {
+				roles[i].extract = false;
+				pending = "assign";
+				continue;
+			}
+			if (text === "-F" || text === "--field-separator") {
+				roles[i].extract = false;
+				pending = "field";
+				continue;
+			}
+			if (text.startsWith("--source=")) {
+				roles[i].extract = false;
+				explicitProgram = true;
+				programTexts.push(text.slice("--source=".length));
+				continue;
+			}
+			if (text.startsWith("--file=")) {
+				roles[i].extract = false;
+				explicitProgram = true;
+				roles[i].extraPieces.push({ text: text.slice("--file=".length), position: AWK_PROGRAM_FILE_POSITION });
+				continue;
+			}
+			if (text.startsWith("--assign=") || text.startsWith("--field-separator=")) {
+				roles[i].extract = false;
+				continue;
+			}
+			if (!text.startsWith("--") && text.length > 2) {
+				const value = text.slice(2);
+				switch (text[1]) {
+					case "e":
+						roles[i].extract = false;
+						explicitProgram = true;
+						programTexts.push(value);
+						continue;
+					case "f":
+						roles[i].extract = false;
+						explicitProgram = true;
+						roles[i].extraPieces.push({ text: value, position: AWK_PROGRAM_FILE_POSITION });
+						continue;
+					case "v":
+						roles[i].extract = false;
+						continue;
+					case "F":
+						roles[i].extract = false;
+						continue;
+				}
+			}
+			return null;
+		}
+		if (AWK_ASSIGNMENT_OPERAND.test(text)) {
+			roles[i].extract = false;
+			continue;
+		}
+		if (!explicitProgram && !programPositionalSkipped) {
+			roles[i].extract = false;
+			programPositionalSkipped = true;
+			programTexts.push(text);
+			continue;
+		}
+	}
+	if (programTexts.some((programText) => AWK_EXEC_GUARD_SYSTEM_CALL.test(programText) || AWK_EXEC_GUARD_PIPE_COMMAND.test(programText))) return null;
+	return roles;
+}
+
+/**
  * Argument roles for cut (the EXT-52-1 vocabulary): -d/-f/-b/-c values
  * (separated, glued, and =-joined long forms included) are character
  * specs the tool consumes and never opens, so they extract nothing;
@@ -2823,6 +3003,7 @@ function gitColonMagicPathspecAsk(bindsLeadingDuration: boolean, words: string[]
  */
 function commandArgRoles(identity: string, argTokens: ArgumentToken[]): ArgExtractionRole[] | null {
 	if (identity === "sed") return sedArgRoles(argTokens);
+	if (identity === "awk") return awkArgRoles(argTokens);
 	if (identity === "grep" || identity === "rg") return grepArgRoles(argTokens);
 	if (identity === "cut") return cutArgRoles(argTokens);
 	if (identity === "tr") return trArgRoles(argTokens);

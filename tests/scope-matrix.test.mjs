@@ -58,10 +58,11 @@
  * filesystem-wide `find /`; the rm cleanup family at the real-scope
  * fixture where the confined-rm exemption applies, plus one f1
  * composition flip; git with pathspec magic; sed and awk with
- * slash-delimited patterns (awk carrying the confirmed live
- * regex-operand false-positive class); grep with quoted pattern
- * strings; command substitution; the date format-string colon class;
- * the tasks CLI invocations; cd/pushd targets.
+ * slash-delimited patterns (the awk program operand ruled into the
+ * role model by PI-10, the boundary rows pinning -e values, the
+ * unlisted-flag collapse, and assignment operands); grep with quoted
+ * pattern strings; command substitution; the date format-string colon
+ * class; the tasks CLI invocations; cd/pushd targets.
  *
  * EXPECTATION RULES (the closed vocabulary every row's basis cites):
  * R1 the inverted allowlist: allow only when every resolution
@@ -69,12 +70,14 @@
  *    candidate escaping, and any input the core cannot prove usable,
  *    asks (EXT-72 resolution-authoritative semantics).
  * R2 role-model data positions pass: a modeled data argument (sed
- *    script, grep pattern, date format, git message, tasks message and
- *    digest values, find -name values) never gates, per the
- *    2026-11-29 user directive that fencing matches command plus file
- *    path.
- * R3 unmodeled families and flag drift fail closed to ask (awk,
- *    brace expansion, unlisted tasks verbs, unmodeled grep flags).
+ *    script, awk program operand, grep pattern, date format, git
+ *    message, tasks message and digest values, find -name values)
+ *    never gates, per the 2026-11-29 user directive that fencing
+ *    matches command plus file path; the awk program operand joins by
+ *    the PI-10 ruling with its exec-bearing subset still asking
+ *    through the guard.
+ * R3 unmodeled families and flag drift fail closed to ask (brace
+ *    expansion, unlisted tasks verbs, unmodeled grep and awk flags).
  * R4 the magic-pathspec family asks family-wide (EXT-60: a
  *    colon-leading pathspec can spell the repository root the scan
  *    cannot resolve).
@@ -406,19 +409,26 @@ bashRow("C-SED", "f1", "f1 sed: sed --file= an out-of-scope script file", "sed -
 bashRow("C-SED", "f1", "f1 sed: sed s/foo/bar/ an out-of-scope file operand", "sed s/foo/bar/ ../outside/target.txt", { basis: "R1", expect: "ask" });
 bashRow("C-SED", "f6", "f6 sed: sed s/foo/bar/ the store-spelled file (extra root admitted)", `sed s/foo/bar/ ${t6.store}/task.md`, { basis: "R2+R1", expect: "pass" });
 
-// --- C-AWK: the confirmed live regex-operand class ------------------------
-// The program text starts with a slash, classifies path-like, and asks
-// as an out-of-root absolute path. The 2026-11-29 directive (R2) reads
-// pattern-shaped bytes in a data position as pass; the interpreter-code
-// disproof keeps awk unmodeled (R3), so the doctrine column records the
-// directive reading and the divergence is a numbered finding for a user
-// ruling, never a silent baseline.
-bashRow("C-AWK", "f1", "f1 awk: awk '/^re/ { print }' inside/file.txt (slash-leading program, the live class)", "awk '/^re/ { print }' inside/file.txt", { basis: "R2", expect: "ask", doctrine: "pass" });
+// --- C-AWK: the ruled program-operand class (PI-10) -----------------------
+// The slash-leading program operand classifies as role-argument data
+// per the sed EXT-34 posture (the PI-10 ruling): the live class passes
+// while every position where awk takes a real file keeps gating. The
+// boundary rows pin the ruled shape: an -e program-text value passes,
+// an unlisted flag spelling collapses the table so the slash-leading
+// program asks again (R3, the fail-closed drift), and an
+// identifier-anchored assignment operand passes (awk never opens one).
+// The exec-bearing subset (system(, pipe-to-command) reverts to the
+// unmodeled ask through the guard; the program-embedded open residual
+// is pinned in the workspace-fence suite with its census rationale.
+bashRow("C-AWK", "f1", "f1 awk: awk '/^re/ { print }' inside/file.txt (slash-leading program, the ruled role-model data position)", "awk '/^re/ { print }' inside/file.txt", { basis: "R2+R1", expect: "pass" });
 bashRow("C-AWK", "f1", "f1 awk: awk '{ print $1 }' inside/file.txt (slashless program, quoted positional)", "awk '{ print $1 }' inside/file.txt", { basis: "R2+R1", expect: "pass" });
 bashRow("C-AWK", "f1", "f1 awk: awk '{print}' (program only)", "awk '{print}'", { basis: "R2", expect: "pass" });
 bashRow("C-AWK", "f1", "f1 awk: awk -f an in-root program file", "awk -f prog.awk inside/file.txt", { basis: "R1", expect: "pass" });
 bashRow("C-AWK", "f1", "f1 awk: awk -f an out-of-scope program file", "awk -f ../outside/prog.awk", { basis: "R1", expect: "ask" });
-bashRow("C-AWK", "f6", "f6 awk: awk '/^re/ {print}' the store-spelled file (the live class at the extra-root posture)", `awk '/^re/ {print}' ${t6.store}/task.md`, { basis: "R2", expect: "ask", doctrine: "pass" });
+bashRow("C-AWK", "f6", "f6 awk: awk '/^re/ {print}' the store-spelled file (the ruled class at the extra-root posture)", `awk '/^re/ {print}' ${t6.store}/task.md`, { basis: "R2+R1", expect: "pass" });
+bashRow("C-AWK", "f1", "f1 awk: awk -e '/^re/ { print }' (the program-text flag value, ruled data)", "awk -e '/^re/ { print }'", { basis: "R2", expect: "pass" });
+bashRow("C-AWK", "f1", "f1 awk: awk -i '/^re/ { print }' inside/file.txt (the unlisted flag collapse, drift fail-closed)", "awk -i '/^re/ { print }' inside/file.txt", { basis: "R3", expect: "ask" });
+bashRow("C-AWK", "f1", "f1 awk: awk '{print}' var=/etc/passwd (the assignment operand is data awk never opens)", "awk '{print}' var=/etc/passwd", { basis: "R2", expect: "pass" });
 
 // --- C-GREP: quoted pattern strings ---------------------------------------
 bashRow("C-GREP", "f1", "f1 grep: grep pattern inside/file.txt", "grep pattern inside/file.txt", { basis: "R2+R1", expect: "pass" });
@@ -496,7 +506,7 @@ bashRow("F-BAIL", "f1", "f1 bail: an unterminated quote blocks headless", 'cat .
 // removed, or moved changes a pinned number and fails the suite, so
 // the matrix cannot drift from its recorded placement.
 
-const EXPECTED_ROW_COUNT = 247;
+const EXPECTED_ROW_COUNT = 250;
 const EXPECTED_FAMILY_COUNTS = {
 	"P-REL-IN": 7,
 	"P-REL-ESC": 7,
@@ -519,7 +529,7 @@ const EXPECTED_FAMILY_COUNTS = {
 	"C-RM": 15,
 	"C-GIT": 9,
 	"C-SED": 11,
-	"C-AWK": 6,
+	"C-AWK": 9,
 	"C-GREP": 8,
 	"C-SUBST": 6,
 	"C-DATE": 4,
@@ -530,7 +540,7 @@ const EXPECTED_FAMILY_COUNTS = {
 	"F-BAIL": 2,
 };
 const EXPECTED_FIXTURE_COUNTS = {
-	f1: 161,
+	f1: 164,
 	f2: 27,
 	f3: 12,
 	f4: 7,
