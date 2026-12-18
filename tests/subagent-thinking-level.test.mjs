@@ -30,8 +30,9 @@
  *   frontmatter value reaches AgentConfig.thinkingLevel, missing key stays
  *   undefined (the current default behavior, unchanged tolerance).
  * - the deployed fleet chart, a separate environment-dependent check: the
- *   six live agent files under ~/.pi/agent/agents load with the chart's
- *   per-agent values (advisor max, planner high, reviewer max, worker high,
+ *   nine live agent files under ~/.pi/agent/agents load with the chart's
+ *   per-agent values (advisor max, advisor-openai max, planner high,
+ *   reviewer max, reviewer-openai max, worker high, worker-free high,
  *   verifier low, scout low). The fleet is gitignored machine config the
  *   repo does not carry, so on a host without the deployed directory the
  *   check skips with a printed name instead of failing run-all on machines
@@ -168,7 +169,17 @@ const WORKTREE_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)),
 const AGENTS_SOURCE = fs.readFileSync(path.join(WORKTREE_ROOT, "extensions", "subagent", "agents.ts"), "utf8");
 const LIVE_AGENT_DIR = path.join(os.homedir(), ".pi", "agent");
 const LIVE_AGENTS_DIR = path.join(LIVE_AGENT_DIR, "agents");
-const CHART_LEVELS = { advisor: "max", planner: "high", reviewer: "max", worker: "high", verifier: "low", scout: "low" };
+const CHART_LEVELS = {
+	advisor: "max",
+	"advisor-openai": "max",
+	planner: "high",
+	reviewer: "max",
+	"reviewer-openai": "max",
+	worker: "high",
+	"worker-free": "high",
+	verifier: "low",
+	scout: "low",
+};
 
 function readDeclaredVocabulary() {
 	const match = AGENTS_SOURCE.match(/const THINKING_LEVELS: readonly ThinkingLevel\[\] = \[([^\]]*)\];/);
