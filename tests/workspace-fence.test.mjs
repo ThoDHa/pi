@@ -4401,6 +4401,44 @@ try {
 		true,
 	);
 
+	// PI-13 fix round: the consumer-stage boundary at the scan surface
+	// (the census array carries the decider-action pins). A stdin-script
+	// consumer stage beside the confined rm refuses the exemption, and
+	// the published verdict reads the post-re-parse class list, so the
+	// feed-borne classes a stale pre-parse verdict once swallowed keep
+	// the field honest: dangerExempt true implies exactly the
+	// recursive-remove class.
+	check(
+		"scan refuses the exemption for a sudo feed piped into bash beside the confined rm",
+		(await scan("rm -rf /tmp/pg/x && echo 'sudo id' | bash")).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses the exemption for a recursive-remove feed piped into bash beside the confined rm",
+		(await scan("rm -rf /tmp/pg/x && echo 'rm -rf /tmp/pg/y' | bash")).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses the exemption for a benign feed piped into bash beside the confined rm (the consumer refusal)",
+		(await scan("rm -rf /tmp/pg/x && echo 'ls -la' | bash")).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses the exemption for an su feed beside the confined rm",
+		(await scan("rm -rf /tmp/pg/x && echo 'id' | su")).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses the exemption for a here-string consumer beside the confined rm",
+		(await scan("rm -rf /tmp/pg/x && bash <<< 'sudo id'")).dangerExempt,
+		false,
+	);
+	check(
+		"scan keeps the exemption for the plain echo companion",
+		(await scan("rm -rf /tmp/pg/x && echo done")).dangerExempt,
+		true,
+	);
+
 	// EXT-69-1: the widened operand rule's dangerExempt classification
 	// pins (the scan surface; the census array carries the decider-action
 	// pins). A quoted or escaped operand classifies exempt exactly when
@@ -4471,6 +4509,31 @@ try {
 	check(
 		"scan refuses a quoted non-confined operand after the -- separator",
 		(await scan(`rm -rf -- "/etc/ext69-q/x"`)).dangerExempt,
+		false,
+	);
+	// PI-13: the companion branch's scan-surface pins. The structure
+	// verdict extends to compounds carrying a plain-named non-rm
+	// companion (the compositionality ruling); a companion carrying its
+	// own danger class, an rm-spelling sibling that cannot classify, and
+	// a look-through wrapper identity refuse it as landed.
+	check(
+		"scan marks the echo-companion compound exempt (the companion branch)",
+		(await scan("rm -rf /tmp/pg/x && echo done")).dangerExempt,
+		true,
+	);
+	check(
+		"scan refuses the sudo companion's exemption (the class guard)",
+		(await scan("rm -rf /tmp/pg/x && sudo id")).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses the relative rm sibling's exemption (the rm-family boundary)",
+		(await scan("rm -rf /tmp/pg/x && rm -f -r ./pg-rel")).dangerExempt,
+		false,
+	);
+	check(
+		"scan refuses the env-wrapped rm's exemption (the look-through refusal)",
+		(await scan("env rm -rf /tmp/pg/x")).dangerExempt,
 		false,
 	);
 	// The fix-round pins (the review deposits 03-review.md Findings 1-3,
@@ -4860,11 +4923,20 @@ try {
 		const modeCandidate = await realBashGate({ input: { command: `chmod 777 /etc/passwd` }, hasUI: false });
 		check("the mode-777 class blocks headless even with a candidate", modeCandidate.action, "block");
 		check("the mode-777 block carries no candidate (cannot forward)", modeCandidate.grantCandidate, undefined);
-		const inScope = await realBashGate({ input: { command: "rm -rf /tmp/pg-ext52/x && echo done" }, hasUI: false });
+		const inScope = await realBashGate({ input: { command: "rm -rf inside/pg-ext52/x && echo done" }, hasUI: false });
 		check("an in-scope danger ask blocks fail-closed headless", inScope.action, "block");
 		check("an in-scope danger block carries no candidate", inScope.grantCandidate, undefined);
 		checkContains("the in-scope danger block carries the interactive remedy", inScope.reason ?? "", "run pi interactively");
 		checkContains("the in-scope danger block names the class", inScope.reason ?? "", "a recursive remove");
+		// PI-13: the echo-companion compound over confined operands passes
+		// headless (the friction closure); the still-blocking vehicle above
+		// keeps the in-scope danger class pinned through an rm the exemption
+		// never admits (its operand leaves /tmp), companion or not.
+		check(
+			"the echo-companion compound over confined operands passes headless (the PI-13 friction closure)",
+			(await realBashGate({ input: { command: "rm -rf /tmp/pg-ext52/x && echo done" }, hasUI: false })).action,
+			"pass",
+		);
 	}
 
 	// a danger word behind an early floor names the danger class in the
@@ -4933,22 +5005,48 @@ try {
 		["compound with flag-order sibling that parses confined", "rm -rf /tmp/a /tmp/b && rm -fR /tmp/c", "pass"],
 		["sibling rm -f -r with confined operand parses exempt", "rm -rf /tmp/a && rm -f -r /tmp/b", "pass"],
 		["sibling rm --force -r with confined operand parses exempt", "rm -rf /tmp/a && rm --force -r /tmp/b", "pass"],
-		// --- DC1: any other companion node refuses the exemption ----------
-		["echo companion", "rm -rf /tmp/a && echo done", "ask"],
-		["ls companion", "rm -rf /tmp/a && ls /tmp", "ask"],
-		["cd companion", "rm -rf /tmp/a && cd /tmp/b", "ask"],
+		// --- PI-13: the companion branch (the compound ruling) ------------
+		// A plain-named non-rm, non-wrapper companion rides the exemption,
+		// so the compound passes exactly when every non-executing segment
+		// passes alone; every rm-spelling sibling (the case-insensitive
+		// boundary), every look-through wrapper identity, every stdin-script
+		// consumer stage (the seam's feed vocabulary: a bare shell, su,
+		// ssh, eval, an interpreter, an argv builder), and every companion
+		// carrying its own danger class or out-of-scope operand keeps its
+		// ask through its own floor (the class guard, the consumer refusal,
+		// the scope pass, the cdAsk floor).
+		["echo companion", "rm -rf /tmp/a && echo done", "pass"],
+		["ls companion", "rm -rf /tmp/a && ls /tmp", "pass"],
+		["cd companion", "rm -rf /tmp/a && cd /tmp/b", "pass"],
+		["companion-first ordering", "echo done && rm -rf /tmp/a", "pass"],
+		["find -delete sibling", "rm -rf /tmp/a && find /tmp -name x -delete", "pass"],
+		["piped rm into cat", "rm -rf /tmp/a | cat", "pass"],
+		["out-of-scope companion", "rm -rf /tmp/a && cat /etc/passwd", "ask"],
+		["uppercase RM sibling", "rm -rf /tmp/a && RM -rf /tmp/b", "ask"],
+		["setsid-wrapped segment", "rm -rf /tmp/a && setsid rm -rf /tmp/b", "ask"],
 		["gate-blind flag-order sibling, relative operand", "rm -rf /tmp/x && rm -f -r ./build", "ask"],
 		["gate-blind rm -fr sibling, home operand", "rm -rf /tmp/a && rm -fr ~", "ask"],
 		["non-recursive rm sibling", "rm -rf /tmp/a && rm /tmp/b", "ask"],
 		["xargs rm sibling", "rm -rf /tmp/a && xargs rm -fr /etc", "ask"],
 		["echo piped into xargs rm", "rm -rf /tmp/a && echo /home/victim | xargs rm -fr", "ask"],
 		["dd sibling", "rm -rf /tmp/a && dd if=/dev/zero of=/dev/sda", "ask"],
-		["find -delete sibling", "rm -rf /tmp/a && find /tmp -name x -delete", "ask"],
 		["shred sibling", "rm -rf /tmp/a && shred /home/victim/disk.img", "ask"],
 		["quoted one-word dd companion", "rm -rf /tmp/a && 'dd if=/dev/zero of=/dev/sda'", "ask"],
 		["sudo sibling", "rm -rf /tmp/a && sudo id", "ask"],
 		["chmod 777 sibling", "rm -rf /tmp/a && chmod -R 777 /tmp/b", "ask"],
-		["piped rm into cat", "rm -rf /tmp/a | cat", "ask"],
+		// --- PI-13 fix round: the stdin-script consumer boundary ----------
+		// A companion stage that can execute its piped feed (the seam's
+		// stdin-script vocabulary) never rides the exemption: the composed
+		// consumer keeps its ask even where the segment alone would pass,
+		// and the feed's danger classes ride the danger branch normally
+		// (the exemption verdict is re-asserted against the post-re-parse
+		// class list, so a stale pre-parse verdict cannot swallow them).
+		["sudo feed piped into bash beside the confined rm", "rm -rf /tmp/a && echo 'sudo id' | bash", "ask"],
+		["recursive-remove feed piped into bash beside the confined rm", "rm -rf /tmp/a && echo 'rm -rf /tmp/b' | bash", "ask"],
+		["benign feed piped into bash beside the confined rm keeps the composed ask", "rm -rf /tmp/a && echo 'ls -la' | bash", "ask"],
+		["su feed beside the confined rm", "rm -rf /tmp/a && echo 'id' | su", "ask"],
+		["interpreter feed beside the confined rm", "rm -rf /tmp/a && echo 'sudo id' | python3", "ask"],
+		["here-string consumer beside the confined rm", "rm -rf /tmp/a && bash <<< 'sudo id'", "ask"],
 		// --- DC4: CR is an ordinary word character, matching bash ---------
 		["CR smuggled into operand before ..", "rm -rf /tmp/x\r../..", "ask"],
 		["CR between segments leaves a relative rm operand", "rm -rf /tmp/a\r rm -rf /tmp/b", "ask"],
@@ -5057,7 +5155,7 @@ try {
 		["ls is not gated", "ls /tmp", "pass"],
 		["cat is not gated", "cat /tmp/pg-rem/file", "pass"],
 	];
-	check("the ported corpus accounts for all 89 cases plus the EXT-69-1 pins", dangerCases.length, 102);
+	check("the ported corpus accounts for all 89 cases plus the EXT-69-1 and PI-13 pins", dangerCases.length, 112);
 	for (const [label, command, expected] of dangerCases) {
 		check(`corpus: ${label}`, (await realBashGate({ input: { command } })).action, expected);
 	}

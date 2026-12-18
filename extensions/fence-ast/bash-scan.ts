@@ -189,16 +189,22 @@
  * (program, list, pipeline, subshell, compound, command, name, arg
  * shapes; comments, redirects of every form including heredoc and
  * here-string, loops, negations, and any unmodeled node refuse) and
- * every command node must classify as a recursive rm whose operands'
- * processed argv texts are /tmp-confined (case-sensitive identity,
+ * every command node must classify as a recursive rm (a plain-named
+ * non-rm companion whose identity is no look-through wrapper and no
+ * stdin-script consumer rides instead, the PI-13 compound ruling, so a
+ * compound passes exactly when every non-executing segment passes
+ * alone) whose operands' processed argv
+ * texts are /tmp-confined (case-sensitive identity,
  * exact --recursive, no assignment prefix, plain flag tokens only; an
  * operand may be quoted or escaped, its quote-stripped and
  * escape-processed text confining under the verbatim lexical rule;
  * brace-split shapes refuse, their joined text not the runtime argv),
- * trailing slashes and bare tmp and escaping dotdot refuse). One new
- * leniency, deliberate and pinned: grouping and subshell shapes now
+ * trailing slashes and bare tmp and escaping dotdot refuse). Two
+ * leniencies, deliberate and pinned: grouping and subshell shapes now
  * parse, so a subshell-wrapped confined rm earns the exemption the
- * lexical bail refused. CR glued inside a word is ordinary to bash, so
+ * lexical bail refused; and the companion branch admits a plain-named
+ * non-rm companion beside a confined rm. CR glued inside a word is
+ * ordinary to bash, so
  * the danger token view re-joins adjacent word nodes whose source gap
  * is exactly a CR (the grammar splits them; the byte stays in the
  * word).
@@ -327,7 +333,8 @@ export interface BashScanResult {
 	 * bound". A class here does not force an ask: the confined-rm
 	 * exemption (dangerExempt) suppresses the recursive-remove class for
 	 * a command whose every command node is a recursive rm with
-	 * /tmp-confined operand texts. Optional like the other provenance fields
+	 * /tmp-confined operand texts or a plain-named non-rm companion (the
+	 * PI-13 compound ruling). Optional like the other provenance fields
 	 * so suite scan injections stay valid; an absent or empty list
 	 * carries no danger trigger.
 	 */
@@ -337,6 +344,8 @@ export interface BashScanResult {
 	 * command node in the top-level tree classifies as a recursive rm
 	 * whose operands' processed argv texts are absolute and lexically
 	 * /tmp-confined (quoting and escapes admitted; the text confines),
+	 * or rides the companion branch (a plain-named non-rm command whose
+	 * identity is no look-through wrapper, the PI-13 compound ruling),
 	 * and no refusing shape exists (substitution, parse
 	 * error, executor, interposition, deferred-execution vector, comment,
 	 * or a redirect of any form, heredoc and here-string included). The
@@ -1801,27 +1810,61 @@ function isConfinedTmpOperand(operand: string): boolean {
 }
 
 /**
+ * The exemption's class guard over one accumulator: at least one
+ * recorded class and every recorded class the recursive-remove class,
+ * the exact class set the exemption is entitled to suppress the danger
+ * branch for. The structure verdict and the post-re-parse re-assertion
+ * share this one definition, so the published verdict and the walk
+ * cannot drift apart on what the class list must contain.
+ */
+function exemptionClassGuardsHold(acc: ScanAccumulator): boolean {
+	return acc.dangerClasses.length > 0 && acc.dangerClasses.every((className) => className === DANGER_CLASS_RECURSIVE_REMOVE);
+}
+
+/**
  * The confined-rm exemption's structure verdict over one tree: every
  * named node must sit inside the allowlisted fully parsed shapes, every
- * command node must classify as a confined recursive rm, and the
- * accumulator's refusal preconditions must hold (substitution, parse
- * error, executor, interposition, deferred-execution vector, and the
- * raw substitution characters refuse before the walk). Shapes that
- * produce nested texts (executors, redirects) refuse on their own
- * precondition, so the nested command nodes never widen the verdict -
- * the check is structural honesty, and the nested walks classify their
- * command nodes the same way.
+ * command node must classify as a confined recursive rm or ride the
+ * companion branch (PI-13's compound ruling: a plain unquoted name that
+ * the danger read's own identity evaluation does not spell rm with,
+ * does not recognize as a look-through wrapper, and does not find in
+ * the seam's stdin-script consumer vocabulary rides as a companion, so
+ * the compound passes exactly when every non-executing segment passes
+ * alone and a consumer stage - a bare shell, su, ssh, eval, an
+ * interpreter, an argv builder - never rides, keeping the compound's
+ * ask even where its segment alone would pass; every rm-spelling node,
+ * every wrapper and consumer identity, every quoted or escaped or
+ * empty name, must classify and refuses when it cannot), and the
+ * accumulator's refusal preconditions
+ * must hold (substitution, parse error, executor, interposition,
+ * deferred-execution vector, and the raw substitution characters refuse
+ * before the walk). Shapes that produce nested texts (executors,
+ * redirects) refuse on their own precondition, so the nested command
+ * nodes never widen the verdict - the check is structural honesty, and
+ * the nested walks classify their command nodes the same way. The
+ * verdict is provisional: runBashScan re-asserts the class guards
+ * against the accumulator after the danger re-parse, so the published
+ * verdict names the final class list.
  */
 function treeClassifiesTmpConfinedRmOnly(rootNode: BashSyntaxNode, acc: ScanAccumulator, command: string): boolean {
 	if (bashSubstitutionChars.test(command)) return false;
 	if (acc.substitution || acc.bail || acc.executor || acc.interposed !== null || acc.envVector !== null) return false;
-	if (acc.dangerClasses.length === 0) return false;
-	if (!acc.dangerClasses.every((className) => className === DANGER_CLASS_RECURSIVE_REMOVE)) return false;
+	if (!exemptionClassGuardsHold(acc)) return false;
 	let classified = true;
 	const visit = (current: BashSyntaxNode): void => {
 		if (!classified || !current.isNamed) return;
 		if (current.type === "command") {
-			if (!classifyConfinedRmCommand(current, dangerTokensOf(current))) classified = false;
+			const tokens = dangerTokensOf(current);
+			if (classifyConfinedRmCommand(current, tokens)) return;
+			const name = tokens[0];
+			if (name && name.plain) {
+				const identity = bashExecutorTokenIdentity(name.text).toLowerCase();
+				const rides = identity !== "rm"
+					&& !DANGER_LOOKTHROUGH_IDENTITIES.has(identity)
+					&& !STDIN_SCRIPT_IDENTITIES.has(identity);
+				if (rides) return;
+			}
+			classified = false;
 			return;
 		}
 		if (!EXEMPT_STRUCTURE_NODE_TYPES.has(current.type)) {
@@ -3896,9 +3939,15 @@ export async function runBashScan(command: string): Promise<BashScanResult> {
 	// published inputs: the shell-flavored executor payload texts the walk
 	// collected and the seamFeeds the seam published (consumed as data,
 	// never a seam re-analysis, the anti-re-walk guarantee). The nested
-	// triggers append to the same accumulator before the provenance merge.
+	// triggers append to the same accumulator before the provenance merge,
+	// and the exemption verdict survives the merge only while the final
+	// class list stays exactly the recursive-remove class: appended
+	// feed-borne classes defeat the exemption instead of riding under the
+	// pre-parse verdict (the class guards re-asserted against the final
+	// list, so dangerExempt true always implies the published classes).
 	await reparseDangerTexts([...walked.acc.dangerPayloadTexts, ...walked.acc.seamFeeds.map((feed) => feed.text)], 1, walked.acc);
-	return withProvenance(walked.acc, { ...walked.verdict, dangerExempt: walked.dangerExempt });
+	const dangerExempt = walked.dangerExempt && exemptionClassGuardsHold(walked.acc);
+	return withProvenance(walked.acc, { ...walked.verdict, dangerExempt });
 }
 
 /**

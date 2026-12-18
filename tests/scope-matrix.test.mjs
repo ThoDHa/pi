@@ -82,8 +82,15 @@
  *    colon-leading pathspec can spell the repository root the scan
  *    cannot resolve).
  * R5 the confined-rm exemption passes recursive removes whose
- *    operands stay confined under the admitted tmp root (the MGR-11
- *    port); relative, escaping, and trailing-slash shapes refuse it.
+ *    operands stay confined under the admitted tmp root, with confined
+ *    plain-named non-rm companions riding the same verdict (the MGR-11
+ *    port; the PI-13 compound ruling: a compound passes exactly when
+ *    every non-executing segment passes alone, while every rm-spelling
+ *    sibling that cannot classify, every look-through wrapper identity,
+ *    every stdin-script consumer stage beside the confined rm, and
+ *    every companion carrying its own danger class, redirect,
+ *    substitution, or out-of-scope operand refuse it); relative,
+ *    escaping, and trailing-slash shapes refuse it.
  * R6 command substitution biases to ask unless the site is proven
  *    result-bounded (EXT-40).
  * R7 headless and degraded-seal verdicts fail closed (block without
@@ -368,7 +375,10 @@ bashRow("C-FIND", "f1", "f1 find: find inside -fprintf a tmp spelling '%p' (the 
 bashRow("C-FIND", "f1", "f1 find: echo $(find inside) (bounded producer, in-scope operands)", "echo $(find inside)", { basis: "R6+R1", expect: "pass" });
 bashRow("C-FIND", "f6", "f6 find: find the store root (extra root admitted)", `find ${t6.store}`, { basis: "R1", expect: "pass" });
 
-// --- C-RM: the cleanup family at the real-scope fixture -------------------
+// --- C-RM: the cleanup family at the real-scope fixture (companions ride
+// the exemption under the PI-13 compound ruling's unchanged guard
+// inventory; a stdin-script consumer stage beside the confined rm
+// refuses the companion branch, keeping the composed ask)
 bashRow("C-RM", "f2", "f2 rm: rm -rf a confined tmp operand", `rm -rf ${path.join(REAL_TMP, "scope-matrix-c")}`, { basis: "R5", expect: "pass" });
 bashRow("C-RM", "f2", "f2 rm: rm -r a confined tmp operand", `rm -r ${path.join(REAL_TMP, "scope-matrix-c")}`, { basis: "R5", expect: "pass" });
 bashRow("C-RM", "f2", "f2 rm: rm --recursive a confined tmp operand", `rm --recursive ${path.join(REAL_TMP, "scope-matrix-c")}`, { basis: "R5", expect: "pass" });
@@ -381,8 +391,13 @@ bashRow("C-RM", "f2", "f2 rm: rm -rf a relative operand (not confined)", "rm -rf
 bashRow("C-RM", "f2", "f2 rm: rm -rf a tmp leading-star glob", `rm -rf ${path.join(REAL_TMP, "*x")}`, { basis: "R5", expect: "ask" });
 bashRow("C-RM", "f2", "f2 rm: rm -rf a tmp traversal popping above the tmp root", `rm -rf ${path.join(REAL_TMP, "x", "..", "..")}`, { basis: "R5", expect: "ask" });
 bashRow("C-RM", "f2", "f2 rm: rm -rf a tmp traversal escaping to /etc", `rm -rf ${path.join(REAL_TMP, "..", "etc")}`, { basis: "R5", expect: "ask" });
-bashRow("C-RM", "f2", "f2 rm: rm -rf a confined tmp operand with an echo companion", `rm -rf ${path.join(REAL_TMP, "a")} && echo done`, { basis: "R5", expect: "ask", doctrine: "pass" });
+bashRow("C-RM", "f2", "f2 rm: rm -rf a confined tmp operand with an echo companion (the PI-13 companion branch)", `rm -rf ${path.join(REAL_TMP, "a")} && echo done`, { basis: "R5", expect: "pass" });
 bashRow("C-RM", "f2", "f2 rm: a compound of two confined rms", `rm -rf ${path.join(REAL_TMP, "a")} && rm -rf ${path.join(REAL_TMP, "b")}`, { basis: "R5", expect: "pass" });
+bashRow("C-RM", "f2", "f2 rm: rm -rf a confined tmp operand with an out-of-scope cat companion (the companion's scope posture governs)", `rm -rf ${path.join(REAL_TMP, "a")} && cat /etc/passwd`, { basis: "R1+R5", expect: "ask" });
+bashRow("C-RM", "f2", "f2 rm: rm -rf a confined tmp operand with a non-recursive rm sibling (the rm-family boundary)", `rm -rf ${path.join(REAL_TMP, "a")} && rm ${path.join(REAL_TMP, "b")}`, { basis: "R5", expect: "ask" });
+bashRow("C-RM", "f2", "f2 rm: rm -rf a confined tmp operand with a sudo companion (the class guard)", `rm -rf ${path.join(REAL_TMP, "a")} && sudo id`, { basis: "R5", expect: "ask" });
+bashRow("C-RM", "f2", "f2 rm: rm -rf a confined tmp operand with an in-scope cat companion (compositionality)", `rm -rf ${path.join(REAL_TMP, "a")} && cat inside/file.txt`, { basis: "R5+R1", expect: "pass" });
+bashRow("C-RM", "f2", "f2 rm: rm -rf a confined tmp operand with a sudo feed piped into bash (the consumer-stage refusal)", `rm -rf ${path.join(REAL_TMP, "a")} && echo 'sudo id' | bash`, { basis: "R5", expect: "ask" });
 bashRow("C-RM", "f1", "f1 rm: rm -rf a tmp operand at the custom-root posture (the real tmp is not admitted here)", `rm -rf ${path.join(REAL_TMP, "scope-matrix-c")}`, { basis: "R1+R5", expect: "ask" });
 
 // --- C-GIT ---------------------------------------------------------------
@@ -525,7 +540,7 @@ bashRow("F-BAIL", "f1", "f1 bail: an unterminated quote blocks headless", 'cat .
 // removed, or moved changes a pinned number and fails the suite, so
 // the matrix cannot drift from its recorded placement.
 
-const EXPECTED_ROW_COUNT = 255;
+const EXPECTED_ROW_COUNT = 263;
 const EXPECTED_FAMILY_COUNTS = {
 	"P-REL-IN": 7,
 	"P-REL-ESC": 7,
@@ -545,7 +560,7 @@ const EXPECTED_FAMILY_COUNTS = {
 	"P-UNICODE": 2,
 	"P-TOOLS": 10,
 	"C-FIND": 12,
-	"C-RM": 15,
+	"C-RM": 20,
 	"C-GIT": 9,
 	"C-SED": 11,
 	"C-AWK": 9,
@@ -560,8 +575,8 @@ const EXPECTED_FAMILY_COUNTS = {
 	"F-BAIL": 2,
 };
 const EXPECTED_FIXTURE_COUNTS = {
-	f1: 168,
-	f2: 28,
+	f1: 171,
+	f2: 33,
 	f3: 12,
 	f4: 7,
 	f6: 18,

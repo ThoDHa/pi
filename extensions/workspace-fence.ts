@@ -234,10 +234,14 @@
  * executor-payload recall (danger words in nested text trip as words).
  * The confined-rm exemption ports with its doctrine (only fully parsed
  * shapes earn leniency: every redirect form, comments, loops,
- * substitutions, executors, and interpositions refuse; every command
- * node must be a plain recursive rm with absolute, unquoted,
- * /tmp-confined operands), with one pinned leniency: grouping and
- * subshell shapes now parse. One composed ask carries the danger class
+ * substitutions, executors, and interpositions refuse; every
+ * rm-spelling command node must be a plain recursive rm with absolute,
+ * unquoted, /tmp-confined operands), with two pinned leniencies:
+ * grouping and subshell shapes now parse, and the PI-13 compound
+ * ruling admits a plain-named non-rm companion (no look-through
+ * wrapper and no stdin-script consumer identity), so a compound passes
+ * exactly when every non-executing segment passes alone. One composed
+ * ask carries the danger class
  * and the scope evidence together with the escaping candidate
  * preserved; headless, the capability-class split governs: the
  * recursive-remove class with a scope candidate forwards through the
@@ -2048,7 +2052,16 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 	// candidate present; an in-scope danger ask blocks fail-closed with
 	// the interactive remedy. The confined-rm exemption
 	// (scan.dangerExempt) suppresses the branch for the /tmp cleanup
-	// idiom, the ported doctrine: only fully parsed shapes earn leniency.
+	// idiom, the ported doctrine: only fully parsed shapes earn leniency,
+	// and the PI-13 compound ruling admits a plain-named non-rm companion
+	// beside the confined rm (compositionality: the compound passes
+	// exactly when every non-executing segment passes alone; a
+	// stdin-script consumer stage refuses the companion branch, so a
+	// composed consumer keeps its ask even where its segment alone would
+	// pass, and the exemption survives only while the final class list
+	// stays the recursive-remove class, so feed-borne classes defeat it,
+	// each companion's own floors and the scope pass governing its
+	// posture).
 	const dangerClasses = scan.dangerClasses ?? [];
 	if (dangerClasses.length > 0 && scan.dangerExempt !== true) {
 		const dangerDetail = dangerClasses.join("; ");
