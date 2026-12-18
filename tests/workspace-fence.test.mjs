@@ -6684,7 +6684,13 @@ try {
 		checkContains("the danger ask's detail keeps the class-then-scope order", dangerSegmentAsk.title, "a superuser invocation; /etc/passwd resolves outside");
 		const nestedDangerAsk = await probeAsk("bash -c 'echo hi; rm -rf /etc'");
 		checkContains("the nested danger ask's member is the payload's inner trigger", nestedDangerAsk.title, "rm -rf /etc");
-		check("the nested danger ask's member never carries the executor wrapper", nestedDangerAsk.title.includes("echo hi"), false);
+		checkContains("the nested danger ask's scope member is the executor wrapper (the operand's extracting construct)", nestedDangerAsk.title, "\n  bash -c 'echo hi; rm -rf /etc'\n");
+		check(
+			"the nested danger ask's member order is the payload trigger first, the wrapper second",
+			nestedDangerAsk.title.indexOf("\n  rm -rf /etc\n") >= 0 &&
+				nestedDangerAsk.title.indexOf("\n  rm -rf /etc\n") < nestedDangerAsk.title.indexOf("\n  bash -c 'echo hi; rm -rf /etc'\n"),
+			true,
+		);
 		const bailFallbackAsk = await probeAsk("cat /etc/x && rm -rf /tmp/pg8/x\\");
 		checkContains("the bail ask keeps the full command text (no AST to decompose, D5)", bailFallbackAsk.title, `"cat /etc/x && rm -rf /tmp/pg8/x\\"`);
 		const sealFallbackAsk = await bashGate({ input: { command: "cat /etc/passwd" }, seal: gateDegradedSeal });
@@ -6704,6 +6710,106 @@ try {
 		const composedSegmentEvidence = composeForwardedAskReason(segmentEscapeHeadless.grantCandidate, segmentEscapeHeadless.askEvidence, segmentEscapeHeadless.commandText);
 		checkContains("the composed forwarded evidence carries the segment in the labeled final field", composedSegmentEvidence, `rm -rf "/etc/ext73^[-x"`);
 		check("the composed forwarded evidence stays within the reason bound", composedSegmentEvidence.length <= MAX_REASON_LENGTH, true);
+	}
+
+	// --- PI-15: the composed danger ask's member block carries both trigger segments ---
+	// The composed ask's title member block is the ordered pair: the
+	// danger segment first (unchanged), then the scope winner's segment
+	// second, so the ruling on the scope half names the command that
+	// touches the path; the order matches the detail's class-then-scope
+	// order regardless of chain order. An exact-text duplicate renders
+	// one member, keeping the same-segment shapes byte-identical, and
+	// each member falls back to the full command text independently
+	// when its provenance record is absent (D5).
+	{
+		const f3Ask = await probeAsk("sudo id && cat /etc/passwd");
+		check("the composed ask with differing segments surfaces both segments", f3Ask.action, "ask");
+		checkContains("the composed ask's danger member is the danger segment", f3Ask.title, "\n  sudo id\n");
+		checkContains("the composed ask's scope member is the scope operand's segment", f3Ask.title, "\n  cat /etc/passwd\n");
+		check(
+			"the composed ask's member order is danger first, scope member before the detail",
+			f3Ask.title.indexOf("\n  sudo id\n") >= 0 &&
+				f3Ask.title.indexOf("\n  sudo id\n") < f3Ask.title.indexOf("\n  cat /etc/passwd\n") &&
+				f3Ask.title.indexOf("\n  cat /etc/passwd\n") < f3Ask.title.indexOf("a superuser invocation;"),
+			true,
+		);
+		const threeSegmentAsk = await probeAsk("ls . && sudo id && cat /etc/passwd");
+		checkContains("the three-segment composed ask's danger member is the danger segment", threeSegmentAsk.title, "\n  sudo id\n");
+		checkContains("the three-segment composed ask's scope member is the scope operand's segment", threeSegmentAsk.title, "\n  cat /etc/passwd\n");
+		check("the three-segment composed ask's members never carry the leading segment", threeSegmentAsk.title.includes("ls ."), false);
+		check("the three-segment composed ask's members never carry the chain glue", threeSegmentAsk.title.includes("&&"), false);
+		const scopeFirstAsk = await probeAsk("cat /etc/passwd && sudo id");
+		check(
+			"the scope-command-first chain keeps the danger-first member order",
+			scopeFirstAsk.title.indexOf("\n  sudo id\n") >= 0 &&
+				scopeFirstAsk.title.indexOf("\n  sudo id\n") < scopeFirstAsk.title.indexOf("\n  cat /etc/passwd\n"),
+			true,
+		);
+		checkContains("the scope-first chain's detail keeps the class-then-scope order", scopeFirstAsk.title, "a superuser invocation; /etc/passwd resolves outside");
+		const sameSegmentAsk = await probeAsk("ls . && sudo cat /etc/passwd");
+		check(
+			"the same-segment composed shape renders one member",
+			sameSegmentAsk.title.indexOf("sudo cat /etc/passwd") === sameSegmentAsk.title.lastIndexOf("sudo cat /etc/passwd"),
+			true,
+		);
+		check(
+			"the same-segment composed shape's exact title is byte-identical to the single-member shape",
+			sameSegmentAsk.title,
+			"⚠️ Dangerous bash command:\n\n  sudo cat /etc/passwd\n\na superuser invocation; /etc/passwd resolves outside the session cwd, the temp directory, and every extra allowed root; the scope pass extracted it from a command argument; approve interactively or widen the extra roots (workspace-fence.config.json or PISCOPE_EXTRA_ROOTS)\n\nAllow?",
+		);
+		const noScopeAsk = await probeAsk("sudo id");
+		check(
+			"the no-scope-ask composed shape's exact title is byte-identical to the single-member shape",
+			noScopeAsk.title,
+			"⚠️ Dangerous bash command:\n\n  sudo id\n\na superuser invocation\n\nAllow?",
+		);
+		const fedScopeAsk = await probeAsk("sudo id && bash << EOF\ncat /etc/passwd\nEOF");
+		checkContains("a heredoc-fed scope winner's member shows the body's feeding shape", fedScopeAsk.title, "\n  cat /etc/passwd^J\n");
+		checkContains("a heredoc-fed scope winner's danger member is the danger segment", fedScopeAsk.title, "\n  sudo id\n");
+		const scopeControlAsk = await probeAsk(`sudo id && cat "/etc/pi15\u001b-x"`);
+		checkContains("a control byte in the scope segment renders its caret spelling", scopeControlAsk.title, `cat "/etc/pi15^[-x"`);
+		check("a raw control byte never reaches the composed title through the scope member", scopeControlAsk.title.includes("\u001b"), false);
+		const halfProvenanceInjection = await bashGate({
+			input: { command: "echo pad && sudo cat /etc/passwd" },
+			scan: async () => ({
+				substitution: false,
+				executor: false,
+				interposed: null,
+				bail: false,
+				cdAsk: null,
+				operands: ["/etc/passwd"],
+				dangerClasses: ["a superuser invocation"],
+				triggerSegments: { danger: "sudo cat /etc/passwd" },
+			}),
+		});
+		checkContains("a scope-record-free injection's danger member keeps the danger segment", halfProvenanceInjection.title, "\n  sudo cat /etc/passwd\n");
+		checkContains("a scope-record-free injection's scope member falls back to the full command text", halfProvenanceInjection.title, "\n  echo pad && sudo cat /etc/passwd\n");
+		check(
+			"a scope-record-free injection's member order is the danger segment first, the full text second",
+			halfProvenanceInjection.title.indexOf("\n  sudo cat /etc/passwd\n") >= 0 &&
+				halfProvenanceInjection.title.indexOf("\n  sudo cat /etc/passwd\n") < halfProvenanceInjection.title.indexOf("\n  echo pad && sudo cat /etc/passwd\n"),
+			true,
+		);
+		check("a scope-record-free injection keeps the verdict candidate", halfProvenanceInjection.grantCandidate, "/etc/passwd");
+		const bareProvenanceInjection = await bashGate({
+			input: { command: "echo pad && sudo cat /etc/passwd" },
+			scan: async () => ({
+				substitution: false,
+				executor: false,
+				interposed: null,
+				bail: false,
+				cdAsk: null,
+				operands: ["/etc/passwd"],
+				dangerClasses: ["a superuser invocation"],
+			}),
+		});
+		check(
+			"the double-fallback injection collapses to one full-line member",
+			bareProvenanceInjection.title.indexOf("echo pad && sudo cat /etc/passwd") === bareProvenanceInjection.title.lastIndexOf("echo pad && sudo cat /etc/passwd"),
+			true,
+		);
+		checkContains("the double-fallback injection keeps the verdict class", bareProvenanceInjection.title, "a superuser invocation;");
+		check("the double-fallback injection keeps the verdict candidate", bareProvenanceInjection.grantCandidate, "/etc/passwd");
 	}
 
 	// --- PISCOPE-2-3: the routed closures (advisor memo 27 conditions) ---

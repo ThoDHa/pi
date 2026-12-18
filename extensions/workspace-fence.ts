@@ -2089,13 +2089,23 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 			return { action: "block", reason: `${denyReason}${HEADLESS_REMEDY}` };
 		}
 		if (call.approved === undefined) {
-			// The title escapes both members through the display helper:
-			// the danger-carrying segment (the unchained trigger, not the
-			// full chained line), and the composed detail whose scope half
-			// embeds the raw canonical candidate.
+			// The title's member block carries both trigger segments: the
+			// danger-carrying segment first (the unchained trigger, not the
+			// full chained line), then the scope winner's segment, the
+			// command that touches the path the ruling keys from. Each
+			// member falls back to the full command text independently; an
+			// exact-text duplicate renders one member, so the
+			// same-segment shapes stay byte-identical. Both members and
+			// the composed detail (whose scope half embeds the raw
+			// canonical candidate) escape through the display helper.
+			const scopeSegment = scopeAsk?.segment;
+			const scopeMember =
+				scopeSegment !== undefined && scopeSegment !== dangerSegment
+					? `\n\n  ${escapeControlBytesForDisplay(scopeSegment)}`
+					: "";
 			return {
 				action: "ask",
-				title: `⚠️ Dangerous bash command:\n\n  ${escapeControlBytesForDisplay(dangerSegment)}\n\n${escapeControlBytesForDisplay(detail)}\n\nAllow?`,
+				title: `⚠️ Dangerous bash command:\n\n  ${escapeControlBytesForDisplay(dangerSegment)}${scopeMember}\n\n${escapeControlBytesForDisplay(detail)}\n\nAllow?`,
 				denyReason,
 				grantCandidate: candidate,
 			};
