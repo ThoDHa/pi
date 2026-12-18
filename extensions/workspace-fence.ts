@@ -1579,7 +1579,7 @@ export type PathGateDecision =
 			grantCandidate?: string;
 			/** The ask verdict's policy detail, the evidence the forwarded prompt body renders. */
 			askEvidence?: string;
-			/** The gated bash command's text (EXT-69 Part B), the forwarded evidence's final labeled grammar field. Present on danger-branch blocks; absent where the gated call carries no command text. */
+			/** The gated bash command's trigger segment (EXT-69 Part B), the forwarded evidence's final labeled Command field: the unchained segment per the display directive (the full line only as the fail-safe fallback when no provenance record exists), never the audit line the wire's command member carries. Present on danger-branch blocks; absent where the gated call carries no command text. */
 			commandText?: string;
 	};
 
@@ -2298,8 +2298,24 @@ export interface HeadlessForwardCall {
 	candidate: string;
 	/** The ask verdict's policy detail, rendered in the forwarded prompt body. */
 	askEvidence: string;
-	/** The gated command's text (EXT-69 Part B), composed into the reason body's final labeled field; omitted when the gated call carries no command text. */
+	/**
+	 * The gated command's trigger segment (EXT-69 Part B), composed into
+	 * the reason body's final labeled Command field: the unchained
+	 * segment per the display directive (the full line only as the
+	 * fail-safe fallback when no provenance record exists), omitted when
+	 * the gated call carries no command text. The audit half rides the
+	 * separate command member, never this parameter.
+	 */
 	commandText?: string;
+	/**
+	 * The gated bash command's full chained line (the audit half),
+	 * passed onto the wire's optional command member so the serving-side
+	 * ask-log entries record it; omitted for path-tool asks and asks
+	 * with no usable command string. One source feeds both halves: the
+	 * factory's logCommand expression, the same value the parent-own
+	 * log's command field reads.
+	 */
+	command?: string;
 	/** The child provisioning the spawn env carried. */
 	provisioning: { root: string; token: string };
 	/** The bounded wait; defaults to resolveAskWaitMs over the env override. */
@@ -2336,6 +2352,7 @@ export async function forwardHeadlessAsk(call: HeadlessForwardCall): Promise<Hea
 		toolName: call.toolName,
 		directory,
 		reason: composeForwardedAskReason(call.candidate, call.askEvidence, call.commandText),
+		command: call.command,
 		identityAgentName: `pid-${process.pid}`,
 		identityDispatchLabel: path.basename(process.cwd()),
 		waitMs,
@@ -2417,6 +2434,8 @@ export default function (pi: ExtensionAPI) {
 			? await decideBashToolCall(shared)
 			: decidePathToolCall(shared);
 		if (decision.action === "pass") return undefined;
+		const logCommand =
+			GATED_BASH_TOOLS.has(event.toolName) && typeof shared.input.command === "string" ? shared.input.command : undefined;
 		if (decision.action === "block") {
 			if (decision.grantCandidate !== undefined && !ctx.hasUI) {
 				const provisioning = childProvisioningFromEnv();
@@ -2426,6 +2445,7 @@ export default function (pi: ExtensionAPI) {
 						candidate: decision.grantCandidate,
 						askEvidence: decision.askEvidence ?? "",
 						commandText: decision.commandText,
+						command: logCommand,
 						provisioning,
 					});
 					if (forward.action === "pass") return undefined;
@@ -2434,8 +2454,6 @@ export default function (pi: ExtensionAPI) {
 			}
 			return { block: true, reason: decision.reason };
 		}
-		const logCommand =
-			GATED_BASH_TOOLS.has(event.toolName) && typeof shared.input.command === "string" ? shared.input.command : undefined;
 		const choice = await ctx.ui.select(decision.title, FENCE_ASK_CHOICES);
 		if (choice !== FENCE_ASK_CHOICE_YES && choice !== FENCE_ASK_CHOICE_ALWAYS) {
 			logParentOwnAskRuling({

@@ -25,8 +25,13 @@
  *   actionable fail-closed reason naming the tool, the directory, and
  *   the closed posture. A timeout removes the request file best-
  *   effort; a consumed decision file is removed best-effort. The
- *   reason field is truncated to the wire bound; the identity fields
- *   are display-at-most and the parent's prompt never trusts them.
+ *   reason field is truncated to the wire bound and the optional
+ *   command member normalizes at the same boundary (absent or empty
+ *   writes no member, a present value head-keep slices to the bound,
+ *   the audit-field cap), so an over-bound command cannot throw the
+ *   validated write and turn a legitimate ask into a failed flow; the
+ *   identity fields are display-at-most and the parent's prompt never
+ *   trusts them.
  * - serveForwardingRootTick is one parent-side sweep: expire stale
  *   hosts first (their files go with them), sweep orphaned files by
  *   age, then walk the request files oldest-first (review 17 DC-1:
@@ -56,10 +61,13 @@
  *   wire decision, provenance from the registry's childIdentity,
  *   because these classes never pend and promptProvenanceForRequest
  *   has nothing bound there) and ask-refused for an unknown child
- *   with the provenance honestly absent; the eviction paths parse
+ *   with the provenance honestly absent; every one of these sites
+ *   whose code path holds a parsed ask also carries the ask's command
+ *   member (the wire's audit field), honestly absent when the ask
+ *   rode none; the eviction paths parse
  *   the ask file before deleteAskFile so expireStaleAsks-driven
- *   ask-dropped entries carry the tool, directory, evidence, and
- *   the registry provenance, each honestly absent when the file no
+ *   ask-dropped entries carry the tool, directory, evidence, command,
+ *   and the registry provenance, each honestly absent when the file no
  *   longer describes the ask or the child is no longer registered.
  *   The eviction read is gated alongside the write, so a gate-off
  *   tick performs zero reads on the stale-eviction path. Every
@@ -282,6 +290,15 @@ export interface ForwardFlowOptions {
 	directory: string;
 	/** The ask evidence rendered in the prompt body (truncated). */
 	reason: string;
+	/**
+	 * The gated bash command's full chained line (the audit half),
+	 * riding the wire's optional command member for the serving-side
+	 * ask-log entries; omitted for path-tool asks. Normalized at this
+	 * boundary like the reason: absent or empty writes no member, and a
+	 * present value is head-keep sliced to MAX_REASON_LENGTH, matching
+	 * the audit-field cap the parent-own entries log under.
+	 */
+	command?: string;
 	/** Honest self-description, display-at-most on the parent side. */
 	identityAgentName: string;
 	/** Honest self-description, display-at-most on the parent side. */
@@ -310,6 +327,10 @@ export async function forwardOutOfScopeAsk(options: ForwardFlowOptions): Promise
 	const pause = options.sleep ?? defaultSleep;
 	const requestId = randomUUID();
 	const reason = options.reason.slice(0, MAX_REASON_LENGTH);
+	const command =
+		typeof options.command === "string" && options.command.length > 0
+			? options.command.slice(0, MAX_REASON_LENGTH)
+			: undefined;
 	try {
 		writeForwardedAsk(root, {
 			requestId,
@@ -319,6 +340,7 @@ export async function forwardOutOfScopeAsk(options: ForwardFlowOptions): Promise
 			toolName,
 			resolvedPath: directory,
 			reason,
+			...(command === undefined ? {} : { command }),
 			askedAt: Date.now(),
 		});
 	} catch (error) {
@@ -476,6 +498,7 @@ export async function serveForwardingRootTick(options: TickOptions): Promise<Tic
 				tool: evictedAsk?.toolName,
 				directory: evictedAsk?.resolvedPath,
 				evidence: evictedAsk?.reason,
+				command: evictedAsk?.command,
 				provenance: evictedAsk === null ? null : servingProvenanceFor(evictedAsk),
 			},
 			evictedAsk === null ? [root] : [evictedAsk.childToken, root],
@@ -532,6 +555,7 @@ export async function serveForwardingRootTick(options: TickOptions): Promise<Tic
 						tool: ask.toolName,
 						directory: ask.resolvedPath,
 						evidence: ask.reason,
+						command: ask.command,
 						provenance: null,
 					},
 					[ask.childToken, root],
@@ -550,6 +574,7 @@ export async function serveForwardingRootTick(options: TickOptions): Promise<Tic
 						tool: ask.toolName,
 						directory: ask.resolvedPath,
 						evidence: ask.reason,
+						command: ask.command,
 						provenance: servingProvenanceFor(ask),
 						ruling: {
 							decision: outcome.decision.decision,
@@ -627,6 +652,7 @@ async function ruleOnOutstanding(
 				tool: ask.toolName,
 				directory: ask.resolvedPath,
 				evidence: ask.reason,
+				command: ask.command,
 				provenance: logProvenance,
 			},
 			[ask.childToken, options.root],
@@ -652,6 +678,7 @@ async function ruleOnOutstanding(
 				tool: ask.toolName,
 				directory: ask.resolvedPath,
 				evidence: ask.reason,
+				command: ask.command,
 				provenance: logProvenance,
 				ruling: { decision, via, reason: composedReason },
 			},
@@ -675,6 +702,7 @@ async function ruleOnOutstanding(
 			tool: ask.toolName,
 			directory: ask.resolvedPath,
 			evidence: ask.reason,
+			command: ask.command,
 			provenance: logProvenance,
 			ruling: {
 				decision: outcome.decisions[0].decision,
@@ -796,7 +824,7 @@ export function escapeControlBytesForDisplay(text: string): string {
  *
  * @param candidate The verdict's escaping candidate, the body's lead field.
  * @param askEvidence The ask verdict's policy detail (classes and scope detail).
- * @param commandText The gated command's text when the gated call carries one; omitted for path-tool asks.
+ * @param commandText The gated command's unchained trigger segment when the gated call carries one (the full line only as the fail-safe fallback when no provenance record exists); omitted for path-tool asks. The full chained line for the audit trail rides the separate wire command member, never this parameter.
  * @returns The composed reason body, at most MAX_REASON_LENGTH characters when the head fits.
  */
 export function composeForwardedAskReason(candidate: string, askEvidence: string, commandText?: string): string {

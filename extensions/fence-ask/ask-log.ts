@@ -197,12 +197,14 @@ export interface AskLogEntry {
 	/** The ask title/reason text the dialog surfaced or the child sent. */
 	evidence?: string;
 	/**
-	 * The gated bash command's full text, parent-own bash asks only: the
-	 * audit context field riding beside the evidence, whose title member
+	 * The gated bash command's full text on both surfaces: the audit
+	 * context field riding beside the evidence, whose title member
 	 * carries the unchained trigger segment since PI-8. The dialogs keep
 	 * the segment per the display directive; the audit trail keeps the
-	 * whole command here. Absent for path tools and child asks (the
-	 * serving side reads no gated command text off the wire).
+	 * whole command here. Parent-own entries read it from the gated
+	 * call; serving entries read it off the wire's ForwardedAsk command
+	 * member, threaded through the forward flow and the proxy hop.
+	 * Absent for path tools and asks whose wire carried none.
 	 */
 	command?: string;
 	/** Registry-bound provenance, child asks only. */

@@ -256,6 +256,7 @@ const askFields = {
 	toolName: "read",
 	resolvedPath: dirOut,
 	reason: "resolves outside the session cwd, the temp directory, and every extra allowed root",
+	command: "ls . && cat /etc/hostname",
 	askedAt: 1_000_000,
 };
 const ask = createForwardedAsk(askFields);
@@ -280,6 +281,10 @@ const askDefectCases = [
 	["oversized resolvedPath", { ...askFields, resolvedPath: `/${"x".repeat(MAX_PATH_LENGTH)}` }],
 	["empty reason", { ...askFields, reason: "" }],
 	["oversized reason", { ...askFields, reason: "x".repeat(4097) }],
+	["empty command", { ...askFields, command: "" }],
+	["oversized command", { ...askFields, command: "x".repeat(MAX_REASON_LENGTH + 1) }],
+	["non-string command", { ...askFields, command: 123 }],
+	["null command", { ...askFields, command: null }],
 	["zero askedAt", { ...askFields, askedAt: 0 }],
 	["non-integer askedAt", { ...askFields, askedAt: 1.5 }],
 	["string askedAt", { ...askFields, askedAt: "1000" }],
@@ -295,6 +300,14 @@ try {
 	askThrewTypeError = error instanceof TypeError;
 }
 check("wire ask create throws TypeError on invalid fields", askThrewTypeError, true);
+const fieldsWithoutCommand = { ...askFields };
+delete fieldsWithoutCommand.command;
+check("wire accepts an ask without the optional command member", isValidForwardedAsk(fieldsWithoutCommand), true);
+check(
+	"wire accepts a command exactly at the bound",
+	isValidForwardedAsk({ ...fieldsWithoutCommand, command: "x".repeat(MAX_REASON_LENGTH) }),
+	true,
+);
 
 // --- wire: forwarded decision round-trip, validation, pairing --------
 
@@ -1624,6 +1637,67 @@ const flowDir = "/opt/flow-target";
 }
 fs.rmSync(flowRoot, { recursive: true, force: true });
 
+// --- PI-16: the flow-boundary command normalization ------------------
+// The optional command member normalizes at the same flow boundary the
+// reason does: absent or empty writes no member (an honestly missing
+// key on the wire, never null or empty), and a present value is
+// head-keep sliced to MAX_REASON_LENGTH, matching the audit-field cap
+// the parent-own entries log under, so an over-bound command cannot
+// throw the validated write and turn a legitimate ask into a failed
+// flow. Each flow resolves through its own written decision so the
+// root stays clean between cases.
+{
+	const cmdToken = randomUUID();
+	async function runCmdFlow(command, label) {
+		const grants = [];
+		// A fresh root per case: a consumed decision leaves its request
+		// file in place by design, so a shared root would answer the next
+		// case's waitFor with the previous case's stale file.
+		const cmdFlowRoot = path.join(os.tmpdir(), `fence-ask-suite-flow-cmd-${randomUUID()}`);
+		createForwardingRootDirs(cmdFlowRoot);
+		const flow = forwardOutOfScopeAsk({
+			root: cmdFlowRoot,
+			childToken: cmdToken,
+			toolName: "bash",
+			directory: "/opt/flow-cmd",
+			reason: "flow command normalization fixture",
+			...(command === undefined ? {} : { command }),
+			identityAgentName: "pid-cmd",
+			identityDispatchLabel: "cmd",
+			waitMs: 15_000,
+			pollMs: 10,
+			onGrant: (granted) => grants.push(granted),
+		});
+		const requestId = await waitFor(() => requestIdsIn(cmdFlowRoot)[0] ?? null);
+		const written = JSON.parse(fs.readFileSync(path.join(cmdFlowRoot, REQUESTS_DIR_NAME, askFileName(requestId)), "utf8"));
+		writeForwardedDecision(
+			cmdFlowRoot,
+			createForwardedDecision({
+				requestId,
+				childToken: cmdToken,
+				decision: "grant",
+				grantedRoot: "/opt/flow-cmd",
+				via: "user",
+				reason: ASK_USER_GRANT_REASON,
+				decidedAt: 25_000,
+			}),
+		);
+		const outcome = await flow;
+		check(`the ${label} flow resolved applied after the normalization read`, outcome.status, "applied");
+		fs.rmSync(cmdFlowRoot, { recursive: true, force: true });
+		return written;
+	}
+	const absentWritten = await runCmdFlow(undefined, "omitted-command");
+	check("a flow without a command writes no command member", "command" in absentWritten, false);
+	const emptyWritten = await runCmdFlow("", "empty-command");
+	check("an empty command normalizes to an omitted member", "command" in emptyWritten, false);
+	const chain = "ls . && cat /etc/passwd";
+	const chainWritten = await runCmdFlow(chain, "chained-command");
+	check("the flow threads the command onto the written ask", chainWritten.command, chain);
+	const overWritten = await runCmdFlow("x".repeat(MAX_REASON_LENGTH + 100), "over-bound-command");
+	check("an over-bound command head-keep slices to the wire bound", overWritten.command, "x".repeat(MAX_REASON_LENGTH));
+}
+
 // --- unit 1-3: serving tick, the four properties end to end ----------
 // One in-process harness drives both roles through the real channel on
 // a real forwarding root: scripted child flows write real request
@@ -2258,6 +2332,7 @@ const outcome = await forwardOutOfScopeAsk({
 	toolName: "write",
 	directory: "/opt/nested-target",
 	reason: "nested grandchild ask",
+	command: "ls . && rm -rf /opt/nested-target/rocks",
 	identityAgentName: "nested-driver",
 	identityDispatchLabel: "nested",
 	waitMs: 20000,
@@ -2292,6 +2367,11 @@ process.exit(0);
 	check("the top prompted once for the middle's token", topPrompt.length, 1);
 	check("the top prompt names the middle's registry identity", topPrompt[0] ? topPrompt[0].provenance.agentName : "none", "middle-child");
 	check("the top prompt carries the proxy reason naming the grandchild", topPrompt[0] ? topPrompt[0].ask.reason.includes("nested-worker") : false, true);
+	check(
+		"the top's observed wire ask carries the grandchild's command across the proxy hop",
+		topPrompt[0] ? topPrompt[0].ask.command : "none",
+		"ls . && rm -rf /opt/nested-target/rocks",
+	);
 	check("the top records the grant for the middle token only", hasGrantForChild(middleToken, "/opt/nested-target"), true);
 	fs.rmSync(topRoot, { recursive: true, force: true });
 	fs.rmSync(nestedJson.middleRoot, { recursive: true, force: true });
@@ -2327,6 +2407,7 @@ resetFenceAskState();
 		toolName: "read",
 		resolvedPath: "/opt/proxy-x",
 		reason: "grandchild evidence",
+		command: "ls . && cat /etc/proxy-x-config",
 		askedAt: 140_000,
 	});
 	const proxyProvenance = {
@@ -2351,6 +2432,11 @@ resetFenceAskState();
 	check("the proxy ask rode the middle's token", proxyPrompt[0] ? proxyPrompt[0].provenance.agentName : "none", "proxy-mid");
 	checkContains("the proxy reason names the grandchild", proxyPrompt[0] ? proxyPrompt[0].ask.reason : "", "nested-worker");
 	checkContains("the proxy reason names the directory", proxyPrompt[0] ? proxyPrompt[0].ask.reason : "", "/opt/proxy-x");
+	check(
+		"the grandchild's command member crosses the hop onto the middle's forwarded ask",
+		proxyPrompt[0] ? proxyPrompt[0].ask.command : "none",
+		"ls . && cat /etc/proxy-x-config",
+	);
 	const denyAsk = createForwardedAsk({
 		...proxyAsk,
 		requestId: randomUUID(),
@@ -3165,7 +3251,7 @@ function readLogLines(filePath) {
 	}
 }
 
-function servingAsk(childToken, directory, reason) {
+function servingAsk(childToken, directory, reason, command) {
 	return createForwardedAsk({
 		requestId: randomUUID(),
 		childToken,
@@ -3174,6 +3260,7 @@ function servingAsk(childToken, directory, reason) {
 		toolName: "read",
 		resolvedPath: directory,
 		reason,
+		...(command === undefined ? {} : { command }),
 		askedAt: 1_000,
 	});
 }
@@ -3198,7 +3285,7 @@ try {
 	await servingLogScenario(async (fixturePath, scenarioRoot) => {
 		const ruledChild = randomUUID();
 		registerLiveChild(ruledChild, "log-worker-a", "log dispatch a", 30_000);
-		writeForwardedAsk(scenarioRoot, servingAsk(ruledChild, "/opt/log-ruled-grant", `ruled grant ask citing ${ruledChild}`));
+		writeForwardedAsk(scenarioRoot, servingAsk(ruledChild, "/opt/log-ruled-grant", `ruled grant ask citing ${ruledChild}`, `ls . && cat /opt/log-ruled-grant/config && cat ${ruledChild}`));
 		await tickScenario(scenarioRoot, async () => true, 40_000);
 		const lines = readLogLines(fixturePath);
 		check("the ruled-grant tick wrote exactly one entry", lines.length, 1);
@@ -3209,6 +3296,11 @@ try {
 		check("the ruled entry names the gated tool", entry.tool, "read");
 		check("the ruled entry names the grant directory", entry.directory, "/opt/log-ruled-grant");
 		check("the ruled entry carries the redacted evidence", entry.evidence, `ruled grant ask citing ${REDACTED_MARKER}`);
+		check(
+			"the ruled entry carries the ask's command with the token swept",
+			entry.command,
+			`ls . && cat /opt/log-ruled-grant/config && cat ${REDACTED_MARKER}`,
+		);
 		check("the ruled entry records the grant decision", entry.ruling.decision, "grant");
 		check("the ruled entry records the user via", entry.ruling.via, "user");
 		check("the ruled entry carries the ledger grant reason", entry.ruling.reason, ASK_USER_GRANT_REASON);
@@ -3227,13 +3319,14 @@ try {
 	await servingLogScenario(async (fixturePath, scenarioRoot) => {
 		const denyChild = randomUUID();
 		registerLiveChild(denyChild, "log-worker-d", "log dispatch d", 30_000);
-		writeForwardedAsk(scenarioRoot, servingAsk(denyChild, "/opt/log-ruled-deny", "ruled deny ask evidence"));
+		writeForwardedAsk(scenarioRoot, servingAsk(denyChild, "/opt/log-ruled-deny", "ruled deny ask evidence", "ls . && cat /etc/hostname"));
 		await tickScenario(scenarioRoot, async () => false, 40_000);
 		const entry = JSON.parse(readLogLines(fixturePath)[0]);
 		check("the ruled deny carries the deny decision", entry.ruling.decision, "deny");
 		check("the ruled deny carries the user via", entry.ruling.via, "user");
 		check("the ruled deny carries the ledger deny reason", entry.ruling.reason, ASK_USER_DENY_REASON);
 		check("the ruled deny records no session grant effect", "effects" in entry, false);
+		check("the ruled deny entry carries the ask's command", entry.command, "ls . && cat /etc/hostname");
 	});
 
 	// The structured cap denial across a proxy hop: the entry records
@@ -3241,12 +3334,13 @@ try {
 	await servingLogScenario(async (fixturePath, scenarioRoot) => {
 		const proxyChild = randomUUID();
 		registerLiveChild(proxyChild, "log-worker-p", "log dispatch p", 30_000);
-		writeForwardedAsk(scenarioRoot, servingAsk(proxyChild, "/opt/log-ruled-cap", "proxied cap ask evidence"));
+		writeForwardedAsk(scenarioRoot, servingAsk(proxyChild, "/opt/log-ruled-cap", "proxied cap ask evidence", "find /opt/log-ruled-cap -name cache -delete"));
 		await tickScenario(scenarioRoot, async () => ({ answer: false, via: "cap", reason: "cap crossed at the hop above" }), 40_000);
 		const entry = JSON.parse(readLogLines(fixturePath)[0]);
 		check("the structured cap denial stays an ask-ruled entry", entry.kind, "ask-ruled");
 		check("the structured cap denial records the honest cap via", entry.ruling.via, "cap");
 		check("the structured cap denial carries the authority's reason", entry.ruling.reason, "cap crossed at the hop above");
+		check("the structured cap denial entry carries the ask's command", entry.command, "find /opt/log-ruled-cap -name cache -delete");
 	});
 
 	// The null ruling: one ask-dropped entry with the ask fields and
@@ -3254,7 +3348,7 @@ try {
 	await servingLogScenario(async (fixturePath, scenarioRoot) => {
 		const dropChild = randomUUID();
 		registerLiveChild(dropChild, "log-worker-n", "log dispatch n", 30_000);
-		writeForwardedAsk(scenarioRoot, servingAsk(dropChild, "/opt/log-null-drop", "null ruling ask evidence"));
+		writeForwardedAsk(scenarioRoot, servingAsk(dropChild, "/opt/log-null-drop", "null ruling ask evidence", "ls . && cat /etc/fstab"));
 		await tickScenario(scenarioRoot, async () => null, 40_000);
 		const lines = readLogLines(fixturePath);
 		const entry = JSON.parse(lines[0]);
@@ -3264,6 +3358,7 @@ try {
 			`${entry.tool},${entry.directory},${entry.evidence}`,
 			"read,/opt/log-null-drop,null ruling ask evidence",
 		);
+		check("the null-ruling drop entry carries the ask's command", entry.command, "ls . && cat /etc/fstab");
 		check("the ask-dropped entry keeps the registry provenance", entry.provenance.agentName, "log-worker-n");
 		check("the ask-dropped entry records no ruling", "ruling" in entry, false);
 	});
@@ -3278,7 +3373,7 @@ try {
 	await servingLogScenario(async (fixturePath, scenarioRoot) => {
 		const vanishedChild = randomUUID();
 		registerLiveChild(vanishedChild, "log-worker-v", "log dispatch v", 30_000);
-		const vanishedAsk = servingAsk(vanishedChild, "/opt/log-vanished", `vanished asker ask citing ${vanishedChild}`);
+		const vanishedAsk = servingAsk(vanishedChild, "/opt/log-vanished", `vanished asker ask citing ${vanishedChild}`, "ls . && cat /etc/vanished-config");
 		writeForwardedAsk(scenarioRoot, vanishedAsk);
 		const ruledSummary = await tickScenario(scenarioRoot, async () => {
 			releaseChild(vanishedChild);
@@ -3292,6 +3387,7 @@ try {
 		check("the vanished-asker entry records the user via", entry.ruling.via, "user");
 		checkContains("the vanished-asker entry's reason names the vanished asker", entry.ruling.reason, VANISHED_ASKER_NOTE_PIN);
 		check("the vanished-asker entry records no effects", "effects" in entry, false);
+		check("the vanished-asker entry carries the ask's command", entry.command, "ls . && cat /etc/vanished-config");
 		check("the vanished-asker entry names the registry agent", entry.provenance.agentName, "log-worker-v");
 		check("the vanished-asker entry names the registry dispatch label", entry.provenance.dispatchLabel, "log dispatch v");
 		check("the vanished-asker entry never carries the child token", lines[0].includes(vanishedChild), false);
@@ -3351,9 +3447,9 @@ try {
 	await servingLogScenario(async (fixturePath, scenarioRoot) => {
 		const dedupChild = randomUUID();
 		registerLiveChild(dedupChild, "log-worker-g", "log dispatch g", 30_000);
-		writeForwardedAsk(scenarioRoot, servingAsk(dedupChild, "/opt/log-dedup", "dedup first ask evidence"));
+		writeForwardedAsk(scenarioRoot, servingAsk(dedupChild, "/opt/log-dedup", "dedup first ask evidence", "ls . && cat /etc/first-config"));
 		await tickScenario(scenarioRoot, async () => true, 40_000);
-		writeForwardedAsk(scenarioRoot, servingAsk(dedupChild, "/opt/log-dedup", `dedup second ask citing ${dedupChild}`));
+		writeForwardedAsk(scenarioRoot, servingAsk(dedupChild, "/opt/log-dedup", `dedup second ask citing ${dedupChild}`, "ls . && cat /etc/second-config"));
 		await tickScenario(scenarioRoot, async () => true, 40_100);
 		const lines = readLogLines(fixturePath);
 		const entries = lines.map((line) => JSON.parse(line));
@@ -3366,6 +3462,7 @@ try {
 		check("the ask-auto provenance pins the registry agent through childIdentity", auto !== null && auto.provenance ? auto.provenance.agentName : "none", "log-worker-g");
 		check("the ask-auto provenance carries the dispatch label", auto !== null && auto.provenance ? auto.provenance.dispatchLabel : "none", "log dispatch g");
 		check("the ask-auto provenance carries the ask directory", auto !== null && auto.provenance ? auto.provenance.directory : "none", "/opt/log-dedup");
+		check("the ask-auto entry carries the ask's command", auto !== null ? auto.command : "none", "ls . && cat /etc/second-config");
 		check("no dedup entry carries the child token", lines.every((line) => !line.includes(dedupChild)), true);
 	});
 
@@ -3411,7 +3508,7 @@ try {
 	// token swept from the line.
 	await servingLogScenario(async (fixturePath, scenarioRoot) => {
 		const strangerToken = randomUUID();
-		writeForwardedAsk(scenarioRoot, servingAsk(strangerToken, "/opt/log-refused", `unknown child citing ${strangerToken}`));
+		writeForwardedAsk(scenarioRoot, servingAsk(strangerToken, "/opt/log-refused", `unknown child citing ${strangerToken}`, "ls . && cat /etc/refused-config"));
 		await tickScenario(scenarioRoot, async () => true, 40_000);
 		const lines = readLogLines(fixturePath);
 		const entry = JSON.parse(lines[0]);
@@ -3421,6 +3518,7 @@ try {
 			`${entry.tool},${entry.directory},${entry.evidence}`,
 			`read,/opt/log-refused,unknown child citing ${REDACTED_MARKER}`,
 		);
+		check("the refused entry carries the ask's command", entry.command, "ls . && cat /etc/refused-config");
 		check("the refused entry's provenance is honestly absent", "provenance" in entry, false);
 		check("the refused entry records no ruling", "ruling" in entry, false);
 		check("the refused entry never carries the unknown token", lines[0].includes(strangerToken), false);
@@ -3433,7 +3531,7 @@ try {
 	await servingLogScenario(async (fixturePath, scenarioRoot) => {
 		const staleChild = randomUUID();
 		registerLiveChild(staleChild, "log-worker-s", "log dispatch s", 30_000);
-		const staleAsk = servingAsk(staleChild, "/opt/log-stale", `stale ask citing ${staleChild}`);
+		const staleAsk = servingAsk(staleChild, "/opt/log-stale", `stale ask citing ${staleChild}`, "ls . && cat /etc/stale-config");
 		writeForwardedAsk(scenarioRoot, staleAsk);
 		const probeCalls = [];
 		await tickScenario(scenarioRoot, null, 40_000, 1_000, { probeEvictionRead: (id) => probeCalls.push(id) });
@@ -3448,6 +3546,7 @@ try {
 		check("the eviction entry records the evicted ask's tool", entry.tool, "read");
 		check("the eviction entry records the evicted ask's directory", entry.directory, "/opt/log-stale");
 		check("the eviction entry records the evicted ask's evidence", entry.evidence, `stale ask citing ${REDACTED_MARKER}`);
+		check("the eviction entry carries the evicted ask's command", entry.command, "ls . && cat /etc/stale-config");
 		check("the eviction entry stamps the registry agentName", entry.provenance.agentName, "log-worker-s");
 		check("the eviction entry stamps the registry dispatchLabel", entry.provenance.dispatchLabel, "log dispatch s");
 		check("the eviction entry provenance carries the ask directory", entry.provenance.directory, "/opt/log-stale");
@@ -3495,6 +3594,7 @@ try {
 		check("the unparseable drop's evidence is honestly absent", "evidence" in entry, false);
 		check("the unparseable drop's tool is honestly absent", "tool" in entry, false);
 		check("the unparseable drop's directory is honestly absent", "directory" in entry, false);
+		check("the unparseable drop's command is honestly absent", "command" in entry, false);
 	});
 
 	// The gate off: the same resolving tick performs zero log I/O and

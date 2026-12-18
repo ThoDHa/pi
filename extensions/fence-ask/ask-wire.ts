@@ -234,6 +234,21 @@ export interface ForwardedAsk {
 	 * ledger directory carry the provenance).
 	 */
 	reason: string;
+	/**
+	 * The gated bash command's full chained line, the audit half of the
+	 * ask evidence; absent for path-tool asks and any forward whose
+	 * gated call carries no usable command string. The split the two
+	 * halves follow: the reason body's labeled Command field carries
+	 * the unchained trigger segment (the display directive; the full
+	 * line only as the fail-safe fallback when no provenance record
+	 * exists), while this member carries the full line the serving-side
+	 * ask-log entries record in their command field. The first optional
+	 * member on this message: absent stays absent (a missing key, never
+	 * null or empty), and when present the value is a non-empty string
+	 * of at most MAX_REASON_LENGTH characters, the same bound the
+	 * reason field and the ask-log command cap share.
+	 */
+	command?: string;
 	/** Epoch ms the child created the ask (child clock; ordering only). */
 	askedAt: number;
 }
@@ -311,6 +326,9 @@ function forwardedAskDefect(value: unknown): string | null {
 	}
 	if (!isBoundedText(ask.reason, MAX_REASON_LENGTH)) {
 		return `reason must be a non-empty string of at most ${MAX_REASON_LENGTH} characters`;
+	}
+	if (ask.command !== undefined && !isBoundedText(ask.command, MAX_REASON_LENGTH)) {
+		return `command must be absent or a non-empty string of at most ${MAX_REASON_LENGTH} characters`;
 	}
 	if (!isEpochMs(ask.askedAt)) return "askedAt must be a positive integer epoch ms";
 	return null;

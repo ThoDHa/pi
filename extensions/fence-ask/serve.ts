@@ -221,7 +221,10 @@ export function stopForwardingServer(options?: { removeRoot?: boolean }): void {
  * (display content; the top's provenance names the middle), the
  * dispatch label and directory members escaped at the join so no raw
  * control byte crosses the hop (defense-in-depth over the mint-point
- * escape in formatTaskPreview, idempotent over already-escaped text). Grant
+ * escape in formatTaskPreview, idempotent over already-escaped text),
+ * and the grandchild's parsed command member threaded onto the hop's
+ * own forwarded ask, so the top's serving entry keeps the grandchild's
+ * audit line. Grant
  * resolves true, a user-class denial (the user's word, or the
  * remembered form of one) resolves false and records deny memory one
  * level down as before, and a cap denial resolves the structured
@@ -256,6 +259,7 @@ export function childProxyHandler(options?: {
 			toolName: ask.toolName,
 			directory: ask.resolvedPath,
 			reason: composedReason,
+			command: ask.command,
 			identityAgentName: `pid-${process.pid}`,
 			identityDispatchLabel: path.basename(process.cwd()),
 			waitMs,

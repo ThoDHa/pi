@@ -7721,6 +7721,7 @@ try {
 		toolName: "read",
 		candidate: "/etc/hostname",
 		askEvidence: "the fixture evidence text",
+		command: "ls . && cat /etc/hostname",
 		provisioning: { root: forwardRoot, token: forwardToken },
 		waitMs: 10_000,
 		pollMs: 20,
@@ -7746,6 +7747,11 @@ try {
 	checkContains("the forwarded ask reason carries the evidence", fwdSeen[0] ? fwdSeen[0].ask.reason : "", "the fixture evidence text");
 	check("the forwarded ask rides this child's token", fwdSeen[0] ? fwdSeen[0].ask.childToken : "none", forwardToken);
 	check(
+		"the forwarded ask carries the command member on the wire",
+		fwdSeen[0] ? fwdSeen[0].ask.command : "none",
+		"ls . && cat /etc/hostname",
+	);
+	check(
 		"the prompt provenance names the registry identity, not the wire",
 		fwdSeen[0] ? fwdSeen[0].provenance.agentName : "none",
 		"fwd-worker",
@@ -7755,9 +7761,17 @@ try {
 	// directory, and the fail-closed posture.
 	resetFenceAskState();
 	registerLiveChild(forwardToken, "fwd-worker", "fwd dispatch", 200_100);
+	const fwdDenySeen = [];
 	const fwdDenyServed = (async () => {
 		await fwdWaitFor(() => requestIdsIn(forwardRoot).length === 1);
-		await serveForwardingRootTick({ root: forwardRoot, handler: async () => false, maxAge: 60_000 });
+		await serveForwardingRootTick({
+			root: forwardRoot,
+			handler: async (ask) => {
+				fwdDenySeen.push(ask);
+				return false;
+			},
+			maxAge: 60_000,
+		});
 	})();
 	const fwdDenied = await forwardHeadlessAsk({
 		toolName: "write",
@@ -7776,6 +7790,11 @@ try {
 		"a denial lands nothing in appliedSelfGrants",
 		appliedSelfGrants().length,
 		0,
+	);
+	check(
+		"a forward without a command writes no command member",
+		fwdDenySeen[0] ? "command" in fwdDenySeen[0] : "none",
+		false,
 	);
 
 	// forwardHeadlessAsk timeout: no serving surface, the explicit
@@ -7894,6 +7913,49 @@ try {
 		"no interactive UI",
 	);
 	check("the unprovisioned call wrote no request file", requestIdsIn(forwardRoot).length, 0);
+
+	// PI-16 factory wiring: a provisioned headless child's forwarded
+	// chained bash ask carries the full chained line on the wire's
+	// command member (the serving-side counterpart of the PI-8 fix
+	// round's F2 parent-own pins) while the reason body keeps the
+	// labeled trigger segment, the display/audit divergence the two
+	// member docs state. The chain lands on the wire only.
+	resetFenceAskState();
+	registerLiveChild(forwardToken, "fwd-worker", "fwd dispatch", 201_400);
+	process.env[CHILD_ASK_ROOT_ENV] = forwardRoot;
+	process.env[CHILD_ASK_TOKEN_ENV] = forwardToken;
+	process.env[ASK_WAIT_ENV] = "10000";
+	const fwdChainSeen = [];
+	const fwdChainCall = fwdHandler({ toolName: "bash", input: { command: "ls . && rm -rf /etc/fwd-chain-target" } }, fwdCtx);
+	const fwdChainServed = (async () => {
+		await fwdWaitFor(() => requestIdsIn(forwardRoot).length === 1);
+		await serveForwardingRootTick({
+			root: forwardRoot,
+			handler: async (ask) => {
+				fwdChainSeen.push(ask);
+				return true;
+			},
+			maxAge: 60_000,
+		});
+	})();
+	check("a chained bash forward passes through the live handler on grant", await fwdChainCall, undefined);
+	await fwdChainServed;
+	check(
+		"the forwarded chained bash ask carries the full line on the wire",
+		fwdChainSeen[0] ? fwdChainSeen[0].command : "none",
+		"ls . && rm -rf /etc/fwd-chain-target",
+	);
+	checkContains(
+		"the forwarded reason keeps the labeled trigger segment",
+		fwdChainSeen[0] ? fwdChainSeen[0].reason : "",
+		"\nCommand: ",
+	);
+	check(
+		"the forwarded reason keeps the chain off the display half",
+		fwdChainSeen[0] ? fwdChainSeen[0].reason.includes("ls . &&") : "none",
+		false,
+	);
+	resetFenceAskState();
 } finally {
 	if (typeof fwdSavedWait === "string") process.env[ASK_WAIT_ENV] = fwdSavedWait;
 	else delete process.env[ASK_WAIT_ENV];
