@@ -208,7 +208,7 @@ import { withBashParse, type BashSyntaxNode } from "./bash-parser.ts";
 
 /** The bash scope pass's extraction stage for one command, as pure data. */
 export interface BashScanResult {
-	/** The walk met an expansion node (any form bash would expand: $, ${}, $(), $(( )), backticks, process substitution, ANSI-C quoting) anywhere in the parsed tree: one position-blind traversal flags every expansion node the grammar produces except the safe class, an operator-free expansion whose sole named child is a special_variable_name spelling an integer-valued special parameter ($?, ${?}, $$, $#, $! - the value bash derives from shell state alone, provably an integer), which records nothing (an operator-carrying brace form, the indirect bang or the length hash, floors; escapes honored by the grammar; single-quoted text exempt except under executor shapes and seam-active heredoc or here-string text carrying a raw $ or backtick). */
+	/** The walk met an expansion node (any form bash would expand: $, ${}, $(), $(( )), backticks, process substitution) anywhere in the parsed tree: one position-blind traversal flags every expansion node the grammar produces except the safe class, an operator-free expansion whose sole named child is a special_variable_name spelling an integer-valued special parameter ($?, ${?}, $$, $#, $! - the value bash derives from shell state alone, provably an integer), which records nothing (an operator-carrying brace form, the indirect bang or the length hash, floors; escapes honored by the grammar; single-quoted text exempt except under executor shapes and seam-active heredoc or here-string text carrying a raw $ or backtick; the ANSI-C quoted string is an argument shape whose decoded bytes extract, not an expansion). */
 	substitution: boolean;
 	/** An executor invocation anywhere in one command node's token stream: a shell/su token with a -c or su long --command flag, ssh, eval, or a payload-carrying interpreter (python, node, perl, ruby, php, Rscript, osascript, lua) with its payload flag. Detection is position-independent over the stream, so a prefixed payload (sudo bash -c, watch bash -c, env python3 -c) re-splits exactly as a bare one does. */
 	executor: boolean;
@@ -393,7 +393,6 @@ const EXPANSION_KIND_NAMES: Readonly<Record<string, string>> = {
 	command_substitution: "a command substitution",
 	process_substitution: "a process substitution",
 	arithmetic_expansion: "an arithmetic expansion",
-	ansi_c_string: "an ANSI-C quoted string",
 };
 
 /** The kind the substitution bias reports for an unmodeled redirect destination shape. */
@@ -407,18 +406,17 @@ const EXECUTOR_PAYLOAD_DOLLAR_KIND =
 const STDIN_SCRIPT_DOLLAR_KIND =
 	"a raw $ or backtick in a stdin-script body (the consumer shell re-evaluates it)";
 
-/** Node types whose presence is substitution: any form bash would expand. Exported for the grammar-vocabulary completeness check (extensions/fence-ast/grammar-vocabulary.ts) and the re-pin gate. */
+/** Node types whose presence is substitution: any form bash would expand. The ANSI-C quoted string is deliberately absent: bash decodes a fixed escape table inside $'...' and expands nothing else, so it is an argument shape, not an expansion. Exported for the grammar-vocabulary completeness check (extensions/fence-ast/grammar-vocabulary.ts) and the re-pin gate. */
 export const EXPANSION_NODE_TYPES: ReadonlySet<string> = new Set([
 	"simple_expansion",
 	"expansion",
 	"command_substitution",
 	"process_substitution",
 	"arithmetic_expansion",
-	"ansi_c_string",
 ]);
 
-/** Argument-shape node types whose resolved text feeds extraction. A translated string ($"...") resolves exactly as its plain double-quoted twin when no translation is installed, so its text strips the marker and reads as string content. Exported for the grammar-vocabulary completeness check. */
-export const ARG_NODE_TYPES: ReadonlySet<string> = new Set(["word", "string", "raw_string", "concatenation", "translated_string"]);
+/** Argument-shape node types whose resolved text feeds extraction. A translated string ($"...") resolves exactly as its plain double-quoted twin when no translation is installed, so its text strips the marker and reads as string content. An ANSI-C string ($'...') decodes through bash's fixed C escape table and expands nothing else, so its decoded bytes join the quoted operands the same way. Exported for the grammar-vocabulary completeness check. */
+export const ARG_NODE_TYPES: ReadonlySet<string> = new Set(["word", "string", "raw_string", "concatenation", "translated_string", "ansi_c_string"]);
 
 /** Subtrees the extraction walk reads nothing from: comments are inert to bash, heredoc tags and bodies are not operands, and a command_name is identity, not an operand. Expansion PRESENCE is independent of this list - the generic traversal reads the full tree - so no skip here can hide an expansion. Exported for the grammar-vocabulary completeness check. */
 export const SKIP_SUBTREE_TYPES: ReadonlySet<string> = new Set([
@@ -964,6 +962,134 @@ function unescapeDoubleQuotedText(text: string): string {
 	});
 }
 
+/** The named single-follower escapes of bash's ANSI-C table (the C string rules). */
+const ANSI_C_NAMED_ESCAPES: Readonly<Record<string, string>> = {
+	a: "\u0007",
+	b: "\u0008",
+	e: "\u001b",
+	E: "\u001b",
+	f: "\u000c",
+	n: "\n",
+	r: "\r",
+	t: "\t",
+	v: "\u000b",
+	'\\': "\\",
+	"'": "'",
+	'"': '"',
+	"?": "?",
+};
+
+function isHexDigit(ch: string): boolean {
+	return (ch >= "0" && ch <= "9") || (ch >= "a" && ch <= "f") || (ch >= "A" && ch <= "F");
+}
+
+/**
+ * Read the longest run of hex digits bash's \x, \u, and \U forms
+ * accept (two, four, and eight), decoded to the escape's numeric
+ * value alongside the run's actual digit count; an empty run reports
+ * null and the caller passes the pair through verbatim (bash's own
+ * malformed-pair behavior). The count is what the caller advances by:
+ * bash stops a run at the first non-hex byte and passes that byte and
+ * everything after it through, so the escape's true width is the
+ * digits read, never the form's maximum.
+ */
+function readHexRun(text: string, start: number, maxDigits: number): { value: number; width: number } | null {
+	let digits = "";
+	let index = start;
+	while (index < text.length && digits.length < maxDigits && isHexDigit(text[index])) {
+		digits += text[index];
+		index++;
+	}
+	return digits.length === 0 ? null : { value: parseInt(digits, 16), width: digits.length };
+}
+
+/**
+ * Bash's ANSI-C $'...' decoding: a fixed escape table over the bytes
+ * between the quote markers, and nothing else - no parameter
+ * expansion, no command substitution, no glob, so the decoded text is
+ * a pure function of the source bytes and R1's resolution-candidate
+ * allowlist applies to it exactly as to any quoted operand. The table
+ * (verified against bash 5.x byte-for-byte): the named escapes (\a \b
+ * \e \E \f \n \r \t \v \\ \' \" plus the \? spelling bash decodes),
+ * \cX (the follower uppercased and masked to its control character,
+ * \c? giving DEL), octal \NNN (one to three digits, masked to a
+ * byte), hex \xHH (one to two digits), and unicode \uHHHH / \UHHHHHHHH
+ * (one to four and one to eight digits) decoded as codepoints. Unknown
+ * or malformed pairs pass through verbatim, bash's own behavior.
+ *
+ * Two fidelity notes the fence's scope verdicts are insensitive to:
+ * octal and hex values above 127 decode as the Latin-1 codepoint of
+ * the byte bash emits (the leaf bytes differ, but path-structure
+ * bytes - slash, dot, dotdot - are all ASCII, so no resolution
+ * candidate moves across a root boundary), and a \u0000-adjacent
+ * shape decodes as U+0000 where bash's C-string word model drops the
+ * tail after the NUL (a NUL manufactures no path structure either).
+ * A trailing backslash passes through verbatim; the grammar only
+ * produces escaped quotes there, and an unterminated spelling is an
+ * ERROR tree that bails before this function runs.
+ */
+function unescapeAnsiCString(text: string): string {
+	let decoded = "";
+	for (let index = 0; index < text.length; index++) {
+		const current = text[index];
+		if (current !== "\\") {
+			decoded += current;
+			continue;
+		}
+		const follower = text[index + 1];
+		if (follower === undefined) {
+			decoded += current;
+			continue;
+		}
+		const named = ANSI_C_NAMED_ESCAPES[follower];
+		if (named !== undefined) {
+			decoded += named;
+			index++;
+			continue;
+		}
+		if (follower === "c") {
+			const control = text[index + 2];
+			if (control === undefined) {
+				decoded += "\\c";
+				index++;
+			} else {
+				decoded += control === "?" ? "\u007f" : String.fromCodePoint(control.toUpperCase().charCodeAt(0) & 0x1f);
+				index += 2;
+			}
+			continue;
+		}
+		if (follower >= "0" && follower <= "7") {
+			let digits = "";
+			let octalIndex = index + 1;
+			while (octalIndex < text.length && digits.length < 3 && text[octalIndex] >= "0" && text[octalIndex] <= "7") {
+				digits += text[octalIndex];
+				octalIndex++;
+			}
+			decoded += String.fromCodePoint(parseInt(digits, 8) & 0xff);
+			index += digits.length;
+			continue;
+		}
+		if (follower === "x" || follower === "u" || follower === "U") {
+			const maxDigits = follower === "x" ? 2 : follower === "u" ? 4 : 8;
+			const run = readHexRun(text, index + 2, maxDigits);
+			if (run === null) {
+				decoded += `\\${follower}`;
+				index++;
+			} else if (run.value > 0x10ffff) {
+				decoded += text.slice(index, index + 2 + run.width);
+				index += 1 + run.width;
+			} else {
+				decoded += String.fromCodePoint(run.value);
+				index += 1 + run.width;
+			}
+			continue;
+		}
+		decoded += current + follower;
+		index++;
+	}
+	return decoded;
+}
+
 /**
  * The quote-stripped, escape-processed text of one argument-shape
  * node: a word unescapes as bash does, a raw_string strips its single
@@ -973,9 +1099,11 @@ function unescapeDoubleQuotedText(text: string): string {
  * backslash pairs collapse to the follower, a backslash-newline pair
  * vanishes, every other backslash stays literal), a translated string
  * strips its $" marker and reads as its plain double-quoted twin (no
- * translation installed means the text passes through unchanged), and
- * a concatenation joins its parts. This text drives identity, flag,
- * and cd matching.
+ * translation installed means the text passes through unchanged), an
+ * ANSI-C string strips its $' markers and applies bash's fixed C
+ * escape table (nothing else expands inside the form, so the decoded
+ * bytes are exactly what bash hands to exec), and a concatenation
+ * joins its parts. This text drives identity, flag, and cd matching.
  */
 function processedTextOf(node: BashSyntaxNode): string {
 	switch (node.type) {
@@ -987,6 +1115,8 @@ function processedTextOf(node: BashSyntaxNode): string {
 			return unescapeDoubleQuotedText(node.text.slice(1, -1));
 		case "translated_string":
 			return unescapeDoubleQuotedText(node.text.slice(2, -1));
+		case "ansi_c_string":
+			return unescapeAnsiCString(node.text.slice(2, -1));
 		case "concatenation": {
 			let joined = "";
 			for (let i = 0; i < node.childCount; i++) {
@@ -1009,7 +1139,11 @@ function processedTextOf(node: BashSyntaxNode): string {
  * String pieces carry the double-quote five-follower rule applied
  * before the split, so a backslash-newline pair glues its surrounding
  * text the way bash removes it and every piece is argv text; raw_string
- * pieces keep backslashes literally. A concatenation's number child
+ * pieces keep backslashes literally; ANSI-C string pieces apply the
+ * fixed C escape table before the split (bash hands one argv word
+ * while the quoted-piece split gates each piece, the recorded
+ * over-ask-only divergence, a whitespace-carrying filename is not a
+ * traversal). A concatenation's number child
  * (the grammar's bare numeric node, as in 777"/tmp/x") is bytes the
  * argument-shape filter would otherwise drop, so its text glues onto
  * the adjacent piece: bash hands the bytes through inside one word,
@@ -1026,6 +1160,10 @@ function piecesOfNode(node: BashSyntaxNode): string[] {
 		}
 		case "translated_string": {
 			const inner = unescapeDoubleQuotedText(node.text.slice(2, -1));
+			return inner.split(bashWhitespaceSplit).filter((piece) => piece.length > 0);
+		}
+		case "ansi_c_string": {
+			const inner = unescapeAnsiCString(node.text.slice(2, -1));
 			return inner.split(bashWhitespaceSplit).filter((piece) => piece.length > 0);
 		}
 		case "string": {
@@ -2033,9 +2171,13 @@ function isIntegerSpecialExpansion(node: BashSyntaxNode): boolean {
  * substitution node is the one candidate for the allowance: its site
  * classifies through classifyBoundedSubstitution, and a proven-bounded
  * site records instead of flooring, while every other expansion kind
- * (parameter, brace, arithmetic, process substitution, ANSI-C) floors
+ * (parameter, brace, arithmetic, process substitution) floors
  * directly - except the EXT-68 safe class, the integer-valued special
- * parameters, which records nothing. The walk descends past a
+ * parameters, which records nothing. The ANSI-C quoted string is not
+ * an expansion kind here: it is an argument shape (bash decodes a
+ * fixed escape table inside $'...' and expands nothing else), so the
+ * traversal passes it by and the argument extraction reads its
+ * decoded bytes. The walk descends past a
  * classified site to keep the kind
  * list complete: a proven-bounded site carries no expansion of its
  * own, so the descent floors nothing, and an unbounded site's nested

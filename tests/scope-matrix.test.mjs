@@ -277,7 +277,7 @@ pathRow("P-GLOB", "f2", "f2 glob: read a tmp-spelled glob (real tmp admitted at 
 // --- P-QUOTE: quoted and escaped command forms --------------------------
 bashRow("P-QUOTE", "f1", "f1 quote: bash cat 'inside/file.txt' (single quotes)", "cat 'inside/file.txt'", { basis: "R1", expect: "pass" });
 bashRow("P-QUOTE", "f1", "f1 quote: bash cat \"inside/file.txt\" (double quotes)", 'cat "inside/file.txt"', { basis: "R1", expect: "pass" });
-bashRow("P-QUOTE", "f1", "f1 quote: bash cat $'inside/file.txt' (ANSI-C quoting; its bytes resolve inside, the $ spelling trips the expansion posture)", "cat $'inside/file.txt'", { basis: "R1", expect: "ask", doctrine: "pass" });
+bashRow("P-QUOTE", "f1", "f1 quote: bash cat $'inside/file.txt' (ANSI-C quoting; a quoted argument shape whose decoded bytes resolve inside, R1 rides the quoted-operand posture)", "cat $'inside/file.txt'", { basis: "R1", expect: "pass" });
 bashRow("P-QUOTE", "f1", "f1 quote: bash cat inside/file\\.txt (escaped ordinary char)", "cat inside/file\\.txt", { basis: "R1", expect: "pass" });
 bashRow("P-QUOTE", "f1", "f1 quote: bash cat \"../outside/target.txt\" (quoting never hides resolution)", 'cat "../outside/target.txt"', { basis: "R1", expect: "ask" });
 
@@ -487,6 +487,25 @@ bashRow("C-CD", "f1", "f1 cd: cd with no target (home)", "cd", { basis: "R1", ex
 bashRow("C-CD", "f1", "f1 cd: cd - (the OLDPWD target)", "cd -", { basis: "R1", expect: "ask" });
 bashRow("C-CD", "f1", "f1 cd: pushd ../outside", "pushd ../outside", { basis: "R1", expect: "ask" });
 
+// --- C-ANSI: the ANSI-C quoted operand (PI-11) ---------------------------
+// The $'...' form is an argument shape (the translated-string
+// precedent): bash decodes a fixed C escape table inside it and
+// expands nothing else, so the decoded bytes gate as an ordinary
+// quoted operand under R1. The escape-manufacture rows prove the
+// decoder cannot under-decode a traversal into an in-scope spelling.
+// The two residual rows record the raw-dollar postures that stay
+// conservative on $'...' spellings (the executor payload backstop and
+// the confined-rm guard key on raw $ bytes and refuse first; no row
+// asserts those shapes pass, so no divergence stands there).
+bashRow("C-ANSI", "f1", "f1 ansi: cat $'../outside/target.txt' (the escaping twin asks like its plain twin)", "cat $'../outside/target.txt'", { basis: "R1", expect: "ask" });
+bashRow("C-ANSI", "f1", "f1 ansi: cat $'\\x2e\\x2e/outside/target.txt' (hex-manufactured dots escape)", "cat $'\\x2e\\x2e/outside/target.txt'", { basis: "R1", expect: "ask" });
+bashRow("C-ANSI", "f1", "f1 ansi: cat $'..\\x2fetc/passwd' (hex-manufactured slash escapes)", "cat $'..\\x2fetc/passwd'", { basis: "R1", expect: "ask" });
+bashRow("C-ANSI", "f1", "f1 ansi: cat $'in\\x73ide/file.txt' (hex-manufactured in-scope bytes pass)", "cat $'in\\x73ide/file.txt'", { basis: "R1", expect: "pass" });
+bashRow("C-ANSI", "f1", "f1 ansi: cat $'\\056\\056/outside/target.txt' (octal-manufactured dots escape)", "cat $'\\056\\056/outside/target.txt'", { basis: "R1", expect: "ask" });
+bashRow("C-ANSI", "f1", "f1 ansi: cat $'\\u002e\\u002e/outside/target.txt' (unicode-manufactured dots escape)", "cat $'\\u002e\\u002e/outside/target.txt'", { basis: "R1", expect: "ask" });
+bashRow("C-ANSI", "f1", "f1 ansi: bash -c $'cat inside/f' (the executor raw-dollar backstop refuses the spelling first, a recorded over-ask)", "bash -c $'cat inside/f'", { basis: "R6", expect: "ask" });
+bashRow("C-ANSI", "f2", "f2 ansi: rm -rf $'/tmp/x' (the confined-rm raw-dollar guard refuses the spelling first, a recorded over-ask)", "rm -rf $'/tmp/x'", { basis: "R5", expect: "ask" });
+
 // ===== FAIL-CLOSED FAMILY ================================================
 
 pathRow("F-HEADLESS", "f1", "f1 headless: read outside blocks without prompting", "read", { path: "../outside/target.txt" }, { basis: "R7", expect: "block", headless: true });
@@ -506,7 +525,7 @@ bashRow("F-BAIL", "f1", "f1 bail: an unterminated quote blocks headless", 'cat .
 // removed, or moved changes a pinned number and fails the suite, so
 // the matrix cannot drift from its recorded placement.
 
-const EXPECTED_ROW_COUNT = 250;
+const EXPECTED_ROW_COUNT = 255;
 const EXPECTED_FAMILY_COUNTS = {
 	"P-REL-IN": 7,
 	"P-REL-ESC": 7,
@@ -535,13 +554,14 @@ const EXPECTED_FAMILY_COUNTS = {
 	"C-DATE": 4,
 	"C-TASKS": 15,
 	"C-CD": 20,
+	"C-ANSI": 8,
 	"F-HEADLESS": 4,
 	"F-SEAL": 4,
 	"F-BAIL": 2,
 };
 const EXPECTED_FIXTURE_COUNTS = {
-	f1: 164,
-	f2: 27,
+	f1: 168,
+	f2: 28,
 	f3: 12,
 	f4: 7,
 	f6: 18,

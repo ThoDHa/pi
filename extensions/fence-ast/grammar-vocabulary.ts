@@ -19,10 +19,11 @@
  *
  * - Expansion forms: every grammar node type whose name carries the
  *   expansion/substitution morpheme (the grammar's own naming
- *   convention for expansion syntax), plus the ANSI-C string form,
- *   whose $'...' spelling the morpheme cannot catch and whose name is
- *   declared here. Today this yields exactly the six names
- *   EXPANSION_NODE_TYPES carries.
+ *   convention for expansion syntax). Today this yields exactly the
+ *   five names EXPANSION_NODE_TYPES carries. The ANSI-C string form is
+ *   deliberately not one of them: bash decodes a fixed C escape table
+ *   inside $'...' and expands nothing else, so it is an argument
+ *   shape, not an expansion form.
  * - Argument shapes: the word-like leaves that can stand in a
  *   command's argument position - the command node's argument field
  *   types with underscore supertypes (the grammar's grouping entries)
@@ -31,10 +32,13 @@
  *   deliberate non-word exclusions (number: a bare number operand
  *   never spells a path; brace_expression: command grouping, not a
  *   word; regex: operator pattern text whose extraction would surface
- *   garbage paths with no closure). Today this yields concatenation,
- *   raw_string, string, translated_string, and word - and it found
- *   translated_string missing from the walk's set on its first run,
- *   which is the check working.
+ *   garbage paths with no closure). The ANSI-C string rides the
+ *   argument field's _primary_expression supertype and stays in the
+ *   set: its decoded bytes are argv text. Today this yields
+ *   ansi_c_string, concatenation, raw_string, string,
+ *   translated_string, and word - and it found translated_string
+ *   missing from the walk's set on its first run, which is the check
+ *   working.
  */
 
 import { ARG_NODE_TYPES, EXPANSION_NODE_TYPES, SKIP_SUBTREE_TYPES } from "./bash-scan.ts";
@@ -49,7 +53,7 @@ interface GrammarNodeTypeEntry {
 
 /** The grammar-declared vocabulary the walk's sets must cover. */
 export interface FenceGrammarVocabulary {
-	/** Every expansion-form node type the grammar produces (morpheme matches plus the declared ANSI-C form). */
+	/** Every expansion-form node type the grammar produces (the morpheme matches). */
 	expansionForms: string[];
 	/** Every word-like argument shape the grammar can stand in a command's argument position. */
 	argumentShapes: string[];
@@ -59,9 +63,6 @@ export interface FenceGrammarVocabulary {
 
 /** Non-word argument-field members the extraction walk deliberately does not treat as operand shapes. */
 const NON_WORD_ARGUMENT_SHAPES: ReadonlySet<string> = new Set(["number", "brace_expression", "regex"]);
-
-/** The ANSI-C string form's node type: an expansion-bearing literal the expansion/substitution morpheme cannot catch by name. */
-const ANSI_C_STRING_TYPE = "ansi_c_string";
 
 /** The command node type whose argument field defines argument position. */
 const COMMAND_TYPE = "command";
@@ -103,7 +104,6 @@ function requireNodeTypeEntries(nodeTypes: unknown): GrammarNodeTypeEntry[] {
 export function extractGrammarVocabulary(nodeTypes: unknown): FenceGrammarVocabulary {
 	const entries = requireNodeTypeEntries(nodeTypes);
 	const grammarTypeNames = entries.map((entry) => entry.type);
-	const allNames = new Set(grammarTypeNames);
 	const supertypes = new Map<string, string[]>();
 	for (const entry of entries) {
 		if (!entry.type.startsWith(SUPERTYPE_PREFIX) || !Array.isArray(entry.subtypes)) continue;
@@ -128,13 +128,12 @@ export function extractGrammarVocabulary(nodeTypes: unknown): FenceGrammarVocabu
 	for (const argumentType of argumentTypes) {
 		if (argumentType.named === false) continue;
 		for (const flattened of flatten(argumentType.type, new Set<string>())) {
-			if (!isExpansionMorphemeName(flattened) && flattened !== ANSI_C_STRING_TYPE && !NON_WORD_ARGUMENT_SHAPES.has(flattened)) {
+			if (!isExpansionMorphemeName(flattened) && !NON_WORD_ARGUMENT_SHAPES.has(flattened)) {
 				argumentShapes.add(flattened);
 			}
 		}
 	}
 	const expansionForms = new Set<string>(grammarTypeNames.filter((name) => isExpansionMorphemeName(name)));
-	if (allNames.has(ANSI_C_STRING_TYPE)) expansionForms.add(ANSI_C_STRING_TYPE);
 	return {
 		expansionForms: [...expansionForms].sort(),
 		argumentShapes: [...argumentShapes].sort(),

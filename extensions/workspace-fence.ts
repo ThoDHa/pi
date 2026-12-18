@@ -75,12 +75,22 @@
  * a bounded init budget and reject-and-retry semantics), and the walk
  * reads the tree instead of modeling quote grammar. Substitution is
  * the presence of an expansion node ($, ${}, $(), $(( )), backticks,
- * process substitution, the ANSI-C $'...' form), so quoting stops
- * being a guess: cat "/etc/passwd" asks exactly as cat /etc/passwd
+ * process substitution), so quoting stops being a guess: cat
+ * "/etc/passwd" asks exactly as cat /etc/passwd
  * does, an escaped quote cannot hide a substitution
  * (echo \' && cat "$HOME/secrets" asks, while echo \' alone passes),
  * an escaped dollar is literal, and single quotes are inert because
- * bash provably cannot expand inside them. Operands extract from
+ * bash provably cannot expand inside them. The ANSI-C $'...' form is
+ * a quoted argument shape like its single- and double-quoted
+ * siblings: bash decodes a fixed C escape table inside it and expands
+ * nothing else, so its decoded bytes gate as an ordinary quoted
+ * operand (cat $'inside/file.txt' passes; cat $'../outside/target.txt'
+ * and the escape-manufactured spellings like $'\x2e\x2e/outside'
+ * ask like their literal twins). The raw-text corners keep their
+ * fail-safe posture over any raw $'...' spelling: an executor payload,
+ * a seam body, or a confined-rm operand carrying the raw dollar bytes
+ * still asks, because those postures read raw dollars the
+ * quoted-operand posture never sees. Operands extract from
  * argument pieces (a quoted multi-word payload splits into pieces, so
  * a path named inside quoted prose gates), from file_redirect
  * destinations wherever they sit (a segment-head redirect cannot pass

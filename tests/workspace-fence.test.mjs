@@ -2293,7 +2293,9 @@ try {
 	check("ls --file-type passes (the format root stops before the file-type family)", (await bashGate({ input: { command: "echo $(ls --file-type inside)" } })).action, "pass");
 
 	// DC-2: single-quoted spans are inert for the substitution test;
-	// double-quoted and unquoted $ and the ANSI-C form still gate
+	// double-quoted and unquoted $ still gate; the ANSI-C form is a
+	// quoted argument shape (PI-11) whose decoded bytes gate as an
+	// ordinary quoted operand
 	check(
 		"single-quoted awk program passes (bash cannot expand it)",
 		(await bashGate({ input: { command: "awk '{print $1}' inside/file.txt" } })).action,
@@ -2310,9 +2312,9 @@ try {
 		"pass",
 	);
 	check(
-		"ANSI-C quoting still asks (the $ sits outside the stripped span)",
+		"ANSI-C quoting rides the quoted-operand posture (the $ is grammar structure; the decoded pattern bytes are data and the in-scope file passes)",
 		(await bashGate({ input: { command: "grep $'\\t' inside/file.txt" } })).action,
-		"ask",
+		"pass",
 	);
 	check(
 		"executor payload dollars still ask (a child shell re-evaluates them)",
@@ -2981,7 +2983,7 @@ try {
 	);
 	check("scan treats single-quoted dollars as inert", (await scan("awk '{print $1}' f")).substitution, false);
 	check("scan keeps double-quoted dollars as substitution", (await scan('cat "$HOME/x"')).substitution, true);
-	check("scan keeps ANSI-C dollars as substitution", (await scan("grep $'\\t' f")).substitution, true);
+	check("scan treats ANSI-C dollars as quoted argument text, not substitution", (await scan("grep $'\\t' f")).substitution, false);
 	check("scan flags executor payload dollars", (await scan("bash -c 'echo $X'")).substitution, true);
 	check("scan raises the cd ask through an executor payload", (await scan("bash -c 'cd'")).cdAsk !== null, true);
 	check(
@@ -5333,7 +5335,7 @@ try {
 		"ask",
 	);
 	check(
-		"an ANSI-C string command name asks",
+		"an ANSI-C string command name asks (the decoded name reads as a plain identity; the out-of-scope operand still gates)",
 		(await bashGate({ input: { command: "$'cat' /etc/passwd" } })).action,
 		"ask",
 	);
@@ -6341,9 +6343,9 @@ try {
 		JSON.stringify(["an arithmetic expansion"]),
 	);
 	check(
-		"provenance: an ANSI-C string names its kind",
-		JSON.stringify(await substitutionKinds("grep $'\\t' f")),
-		JSON.stringify(["an ANSI-C quoted string"]),
+		"provenance: an ANSI-C string raises no substitution kind (it is argument text)",
+		JSON.stringify((await substitutionKinds("grep $'\\t' f")) ?? []),
+		JSON.stringify([]),
 	);
 	check(
 		"provenance: executor payload dollars name the payload-raw kind",
@@ -8004,14 +8006,14 @@ check("the grammar seal memoizes to a single evaluation", sessionGrammarSealStat
 	const gaps = walkVocabularyGaps(vocabulary);
 	check("the shipped grammar's vocabulary covers the walk's expansion set", vocabularyIsClean(gaps), true);
 	check(
-		"the grammar's expansion surface is exactly the walk's six forms",
+		"the grammar's expansion surface is exactly the walk's five forms",
 		JSON.stringify(vocabulary.expansionForms),
-		JSON.stringify(["ansi_c_string", "arithmetic_expansion", "command_substitution", "expansion", "process_substitution", "simple_expansion"]),
+		JSON.stringify(["arithmetic_expansion", "command_substitution", "expansion", "process_substitution", "simple_expansion"]),
 	);
 	check(
-		"the grammar's argument surface is the walk's five word-like shapes",
+		"the grammar's argument surface is the walk's six word-like shapes",
 		JSON.stringify(vocabulary.argumentShapes),
-		JSON.stringify(["concatenation", "raw_string", "string", "translated_string", "word"]),
+		JSON.stringify(["ansi_c_string", "concatenation", "raw_string", "string", "translated_string", "word"]),
 	);
 	const renamedFixture = JSON.parse(nodeTypesRaw);
 	for (const entry of renamedFixture) {
@@ -8125,6 +8127,222 @@ check("the grammar seal memoizes to a single evaluation", sessionGrammarSealStat
 		"a translated-string operand extracts through the argument shape",
 		JSON.stringify((await scanBashCommand(`cat $\"/etc/passwd\"`)).operands),
 		JSON.stringify(["/etc/passwd"]),
+	);
+}
+
+// PI-11: the ANSI-C quoted string is an argument shape (the
+// translated-string precedent): bash decodes a fixed C escape table
+// inside $'...' and expands nothing else, so the decoded bytes gate as
+// an ordinary quoted operand under R1. The decoder pin table covers
+// every bash ANSI-C escape class; the gate pins mirror the
+// translated-string block; the escape-manufacture pins prove the
+// decoder cannot under-decode a traversal into an in-scope spelling;
+// the residual pins record the raw-dollar postures that stay
+// conservative on $'...' spellings (recorded over-asks, no matrix row
+// asserts they pass).
+{
+	const ansiGate = (command) =>
+		decideBashToolCall({
+			toolName: "bash",
+			input: { command },
+			sessionCwd: cwdDir,
+			allowedRoots: customRoots,
+			hasUI: true,
+			seal: { degraded: false, reasons: [] },
+		});
+	const ansiOperand = async (spelling) => (await scanBashCommand(`cat $'${spelling}'`)).operands;
+	check(
+		"an ANSI-C literal carrying an in-scope path passes",
+		(await ansiGate(`cat $'inside/file.txt'`)).action,
+		"pass",
+	);
+	check(
+		"an ANSI-C literal carrying an out-of-scope path asks",
+		(await ansiGate(`cat $'/etc/passwd'`)).action,
+		"ask",
+	);
+	check(
+		"an ANSI-C escaping twin asks like its plain twin",
+		(await ansiGate(`cat $'../outside/target.txt'`)).action,
+		"ask",
+	);
+	check(
+		"an ANSI-C prose mention stays inert",
+		(await ansiGate(`echo $'hello world'`)).action,
+		"pass",
+	);
+	check(
+		"an ANSI-C operand extracts through the argument shape",
+		JSON.stringify((await scanBashCommand(`cat $'inside/file.txt'`)).operands),
+		JSON.stringify(["inside/file.txt"]),
+	);
+	check(
+		"an ANSI-C redirect destination extracts decoded",
+		JSON.stringify((await scanBashCommand(`cat > $'inside/file.txt'`)).operands),
+		JSON.stringify(["inside/file.txt"]),
+	);
+	check(
+		"an ANSI-C herestring value at a non-script consumer extracts decoded",
+		JSON.stringify((await scanBashCommand(`cat <<< $'inside/file.txt'`)).operands),
+		JSON.stringify(["inside/file.txt"]),
+	);
+	check(
+		"an ANSI-C child joins a concatenation through the argument-shape pieces",
+		JSON.stringify((await scanBashCommand(`cat pre$'/x'y.txt`)).operands),
+		JSON.stringify(["/x"]),
+	);
+
+	// the decoder pin table: every bash ANSI-C escape class, pinned
+	// through the operand bytes the decoded text carries (named escapes,
+	// \cX control, octal \NNN, \xHH, \uHHHH, \UHHHHHHHH, the \? spelling
+	// bash decodes, malformed pairs passing through verbatim)
+	check(
+		"the decoder decodes the non-whitespace named escape classes",
+		JSON.stringify(await ansiOperand("/a\\ab\\be\\ec\\Ed")),
+		JSON.stringify(["/a\u0007b\u0008e\u001bc\u001bd"]),
+	);
+	check(
+		"the decoder decodes the quote and backslash escape classes",
+		JSON.stringify(await ansiOperand(`/\\'q\\"r\\\\s`)),
+		JSON.stringify(["/'q\"r\\s"]),
+	);
+	check(
+		"the decoder decodes the \\? spelling bash decodes",
+		JSON.stringify(await ansiOperand("/a\\?b")),
+		JSON.stringify(["/a?b"]),
+	);
+	check(
+		"the decoder decodes the \\cX control classes (case-folded, digits, punctuation, DEL)",
+		JSON.stringify(await ansiOperand("/a\\cAb\\c?c\\c1d\\c~e")),
+		JSON.stringify(["/a\u0001b\u007fc\u0011d\u001ee"]),
+	);
+	check(
+		"the decoder decodes octal escapes into path-structure bytes",
+		JSON.stringify(await ansiOperand("a\\056b\\57c")),
+		JSON.stringify(["a.b/c"]),
+	);
+	check(
+		"the decoder decodes the form-feed named escape into its decoded byte",
+		JSON.stringify(await ansiOperand("/x\\fy/z")),
+		JSON.stringify(["/x", "y/z"]),
+	);
+	check(
+		"the decoder decodes the vertical-tab named escape into its decoded byte",
+		JSON.stringify(await ansiOperand("/x\\vy/z")),
+		JSON.stringify(["/x", "y/z"]),
+	);
+	check(
+		"the decoder decodes the whitespace named escapes and the split is the quoted-piece remedy",
+		JSON.stringify(await ansiOperand("x\\tn\\ry")),
+		JSON.stringify([]),
+	);
+	check(
+		"the decoder decodes hex escapes into path-structure bytes",
+		JSON.stringify(await ansiOperand("\\x2e\\x2e/x")),
+		JSON.stringify(["../x"]),
+	);
+	check(
+		"the decoder decodes unicode escapes into path-structure bytes",
+		JSON.stringify(await ansiOperand("\\u002e\\u002e/x")),
+		JSON.stringify(["../x"]),
+	);
+	check(
+		"the decoder decodes the \\U long form into path-structure bytes",
+		JSON.stringify(await ansiOperand("\\U0000002E\\U0000002E/x")),
+		JSON.stringify(["../x"]),
+	);
+	check(
+		"the decoder decodes a multibyte unicode escape like bash's UTF-8 encoding",
+		JSON.stringify(await ansiOperand("\\u00e9/x")),
+		JSON.stringify(["é/x"]),
+	);
+	check(
+		"the decoder passes unknown escape pairs through verbatim",
+		JSON.stringify(await ansiOperand("/\\qz\\xzz\\uzz")),
+		JSON.stringify(["/\\qz\\xzz\\uzz"]),
+	);
+
+	// escape manufacture: the bytes bash actually execs are the decoded
+	// ones, so a traversal manufactured through escape bytes must gate
+	// like its literal twin (the fail-open direction closed)
+	check(
+		"hex-manufactured dot bytes escape like their literal twins",
+		(await ansiGate(`cat $'\\x2e\\x2e/outside/target.txt'`)).action,
+		"ask",
+	);
+	check(
+		"hex-manufactured slash bytes escape like their literal twins",
+		(await ansiGate(`cat $'..\\x2fetc/passwd'`)).action,
+		"ask",
+	);
+	check(
+		"hex-manufactured in-scope bytes pass like their literal twins",
+		(await ansiGate(`cat $'in\\x73ide/file.txt'`)).action,
+		"pass",
+	);
+	check(
+		"octal-manufactured dot bytes escape like their literal twins",
+		(await ansiGate(`cat $'\\056\\056/outside/target.txt'`)).action,
+		"ask",
+	);
+	check(
+		"unicode-manufactured dot bytes escape like their literal twins",
+		(await ansiGate(`cat $'\\u002e\\u002e/outside/target.txt'`)).action,
+		"ask",
+	);
+
+	// short hex runs: bash's \x, \u, and \U read one to maxDigits digits
+	// and pass every following byte through, so the decoded operand
+	// carries what follows the run (a short \U can spell a traversal)
+	check(
+		"the decoder decodes a short \\U run and keeps the bytes bash execs after it",
+		JSON.stringify(await ansiOperand("\\U2e/../../outside/target.txt")),
+		JSON.stringify(["./../../outside/target.txt"]),
+	);
+	check(
+		"a short-\\U-manufactured dotdot traversal escapes like its literal twin",
+		(await ansiGate(`cat $'\\U2e/../../outside/target.txt'`)).action,
+		"ask",
+	);
+	check(
+		"the decoder decodes a short \\u run and keeps the bytes bash execs after it",
+		JSON.stringify(await ansiOperand("\\u2e/../outside/target.txt")),
+		JSON.stringify(["./../outside/target.txt"]),
+	);
+	check(
+		"the decoder decodes a short \\x run and keeps the follower byte bash execs",
+		JSON.stringify(await ansiOperand("\\x2Z/inside/f.txt")),
+		JSON.stringify(["\u0002Z/inside/f.txt"]),
+	);
+
+	// the recorded over-ask divergence: bash hands rm-style one argv word
+	// for a whitespace-carrying ANSI-C name while the quoted-piece split
+	// gates each piece; a piece that escapes asks though bash reads one
+	// relative name (over-ask only, never a silent allow)
+	check(
+		"an ANSI-C newline-split escaping piece asks as the recorded over-ask divergence",
+		(await ansiGate(`cat $'x\\n../outside/target.txt'`)).action,
+		"ask",
+	);
+
+	// the residual raw-dollar postures stay conservative on $'...'
+	// spellings: the executor payload backstop, the seam body posture,
+	// and the confined-rm raw-dollar guard all key on the raw $ bytes
+	// and refuse before the quoted-operand posture is ever consulted
+	check(
+		"an ANSI-C payload under an executor still asks (the raw-dollar backstop)",
+		(await ansiGate(`bash -c $'cat inside/f'`)).action,
+		"ask",
+	);
+	check(
+		"an ANSI-C spelling in a seam body still asks (the raw-dollar posture)",
+		(await ansiGate("bash << 'EOF'\ncat $'inside/f'\nEOF")).action,
+		"ask",
+	);
+	check(
+		"an ANSI-C operand on a confined rm still asks (the raw-dollar guard)",
+		(await ansiGate(`rm -rf $'/tmp/x'`)).action,
+		"ask",
 	);
 }
 
