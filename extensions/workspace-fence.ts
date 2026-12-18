@@ -1950,6 +1950,15 @@ function bashDangerClassSuffix(scan: BashScanResult): string {
  * outside the vocabulary, watch git add :/ passes while sudo is
  * caught by the superuser danger floor instead; the spelling can
  * name the repository root, which the scan cannot resolve, EXT-60);
+ * a find action flag of the disqualifying families asks over the
+ * plain find identity and interposer-stripped find streams (PI-12:
+ * the executor family -exec/-execdir/-ok/-okdir with either
+ * terminator executes an arbitrary command over the walked tree
+ * whose payload the scan cannot see through, the synthesis family
+ * -printf/-fprintf processes byte escapes that can synthesize path
+ * spellings the operand gate never saw; a find spelling riding
+ * inside an executor payload keeps its pass, the recorded residual
+ * the git floor models and this floor does not);
  * an assignment or env spelling carrying
  * a hijackable execution vector (the pinned floor: PROMPT_COMMAND,
  * BASH_ENV, ZDOTDIR, ENV, LD_PRELOAD, LD_AUDIT, LD_LIBRARY_PATH, PS4,
@@ -2035,6 +2044,9 @@ export async function decideBashToolCall(call: BashGateCall): Promise<PathGateDe
 	}
 	if (scan.gitMagicPathspecAsk) {
 		return askBash(scan.gitMagicPathspecAsk, scan.triggerSegments?.gitMagicPathspec);
+	}
+	if (scan.findActionAsk) {
+		return askBash(scan.findActionAsk, scan.triggerSegments?.findAction);
 	}
 	// The danger branch (EXT-52-2, the consolidation): one composed ask
 	// per call carrying the danger class and the scope evidence together,

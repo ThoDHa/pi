@@ -2216,6 +2216,61 @@ try {
 	check("find -ok asks", (await bashGate({ input: { command: "echo $(find inside -ok rm {} \\;)" } })).action, "ask");
 	check("find -printf asks (escape synthesis rides the format, not an operand)", (await bashGate({ input: { command: "echo $(find inside -printf '%p\\n')" } })).action, "ask");
 	check("find -fprintf asks", (await bashGate({ input: { command: "echo $(find inside -fprintf inside/out '%p')" } })).action, "ask");
+	// PI-12: the find action-flag floor. The executor family (-exec and
+	// -execdir, -ok and -okdir, both the semicolon and plus terminators)
+	// executes an arbitrary command over the walked tree whose payload
+	// the scan cannot see through; the synthesis family (-printf,
+	// -fprintf) processes byte escapes that can synthesize path
+	// spellings the operand gate never saw. Both ask family-wide on the
+	// plain command node, reusing FIND_DISQUALIFYING_ARG_PREFIXES as the
+	// single source, and the allowed families stay green on both sides
+	// of every prefix boundary. Red-first observed at base 9c00ebc:
+	// every ask pin below passed at base; the allowed-family, drift,
+	// roots, and headless-shape pins held.
+	check("find -exec with the semicolon terminator asks", (await bashGate({ input: { command: "find inside -exec rm {} \\;" } })).action, "ask");
+	check("find -exec with the plus terminator asks", (await bashGate({ input: { command: "find inside -exec rm {} +" } })).action, "ask");
+	check("find -execdir asks", (await bashGate({ input: { command: "find inside -execdir rm {} \\;" } })).action, "ask");
+	check("find -ok asks", (await bashGate({ input: { command: "find inside -ok rm {} \\;" } })).action, "ask");
+	check("find -okdir asks", (await bashGate({ input: { command: "find inside -okdir rm {} +" } })).action, "ask");
+	check("find -printf asks", (await bashGate({ input: { command: "find inside -printf '%p\\n'" } })).action, "ask");
+	check("find -fprintf to an in-scope file target asks (the floor asks, not the operand)", (await bashGate({ input: { command: "find inside -fprintf inside/f.txt '%p'" } })).action, "ask");
+	checkContains("the executor ask names the flag spelling", (await bashGate({ input: { command: "find inside -exec rm {} \\;" } })).title, '"-exec"');
+	checkContains("the executor ask names the walked-tree execution", (await bashGate({ input: { command: "find inside -exec rm {} \\;" } })).title, "executes an arbitrary command over the walked tree");
+	checkContains("the synthesis ask names the escape synthesis", (await bashGate({ input: { command: "find inside -printf '%p\\n'" } })).title, "byte escapes");
+	check("find -print passes (the plain emitter stays green)", (await bashGate({ input: { command: "find inside -print" } })).action, "pass");
+	check("find -print0 passes (the plain emitter stays green)", (await bashGate({ input: { command: "find inside -print0" } })).action, "pass");
+	check("find -ls passes (the plain emitter stays green)", (await bashGate({ input: { command: "find inside -ls" } })).action, "pass");
+	check("find -fprint to an in-scope file target passes (the allowed file writer, operand-gated)", (await bashGate({ input: { command: "find inside -fprint inside/f.txt" } })).action, "pass");
+	check("find -fprint0 to an in-scope file target passes (the allowed file writer, operand-gated)", (await bashGate({ input: { command: "find inside -fprint0 inside/f.txt" } })).action, "pass");
+	check("find -fls to an in-scope file target passes (the allowed file writer, operand-gated)", (await bashGate({ input: { command: "find inside -fls inside/f.txt" } })).action, "pass");
+	check("find -fprint to an out-of-scope file target asks through the operand", (await bashGate({ input: { command: "find inside -fprint ../outside/f.txt" } })).action, "ask");
+	check("find -fprint0 to an out-of-scope file target asks through the operand", (await bashGate({ input: { command: "find inside -fprint0 ../outside/f0.txt" } })).action, "ask");
+	check("find -fls to an out-of-scope file target asks through the operand", (await bashGate({ input: { command: "find inside -fls ../outside/f.txt" } })).action, "ask");
+	check("find -delete passes under in-scope roots (the considered boundary)", (await bashGate({ input: { command: "find inside -delete" } })).action, "pass");
+	check("find / -delete asks through the roots operand", (await bashGate({ input: { command: "find / -delete" } })).action, "ask");
+	check("a path-shaped -name value spelling an out-of-scope path still asks (the drift property unchanged)", (await bashGate({ input: { command: "find inside -name '/etc/*' -print" } })).action, "ask");
+	check("find / still asks (the roots operand gate unchanged)", (await bashGate({ input: { command: "find /" } })).action, "ask");
+	check("find /etc -name x still asks (the roots operand gate unchanged)", (await bashGate({ input: { command: "find /etc -name x" } })).action, "ask");
+	check("find -printf piped into xargs rm asks through the floored producer stage", (await bashGate({ input: { command: "find inside -printf '%p\\n' | xargs rm" } })).action, "ask");
+	check("find -print0 piped into xargs -0 rm passes (the plain-emitter twin, the standard idiom)", (await bashGate({ input: { command: "find inside -print0 | xargs -0 rm" } })).action, "pass");
+	check("the floored spelling blocks headless (the fail-closed family's shape)", (await bashGate({ input: { command: "find inside -exec rm {} \\;" }, hasUI: false })).action, "block");
+	// PI-12 fix round 2: the wrapper reach and the prefix boundary's
+	// adjacency pins. The interposer-stripped arm mirrors the EXT-60 git
+	// walk: the strip consumes command/env/nohup/nice/timeout/exec plus
+	// a timeout duration, and a stripped spelling reaching find asks on
+	// the first action flag. Red-first observed at base 9c00ebc and
+	// again after the top-level arm: every wrapper ask pin below
+	// passed; the no-flag control and the watch residual held.
+	check("command find -exec asks (the interposer-stripped stream keeps the floor)", (await bashGate({ input: { command: "command find inside -exec rm {} \\;" } })).action, "ask");
+	check("env find -exec asks", (await bashGate({ input: { command: "env find inside -exec rm {} \\;" } })).action, "ask");
+	check("nohup find -printf asks", (await bashGate({ input: { command: "nohup find inside -printf '%p\\n'" } })).action, "ask");
+	check("nice find -ok asks", (await bashGate({ input: { command: "nice find inside -ok rm {} \\;" } })).action, "ask");
+	check("timeout 5 find -printf asks (the duration strips with the wrapper)", (await bashGate({ input: { command: "timeout 5 find inside -printf '%p\\n'" } })).action, "ask");
+	check("exec find -fprintf asks", (await bashGate({ input: { command: "exec find inside -fprintf inside/f.txt '%p'" } })).action, "ask");
+	check("env find without an action flag passes (the floor keys on the family, not the wrapper)", (await bashGate({ input: { command: "env find inside -name '*.txt' -print" } })).action, "pass");
+	check("watch find -exec passes (the documented wrapper residual)", (await bashGate({ input: { command: "watch find inside -exec rm {} \\;" } })).action, "pass");
+	check("find -fprint stays pass beside the -fprintf ask (the -f/-fprintf prefix boundary, the writer twin)", (await bashGate({ input: { command: "find inside -fprint inside/f.txt" } })).action, "pass");
+	check("find -print0 stays pass beside the -printf ask (the emitter twin)", (await bashGate({ input: { command: "find inside -print0" } })).action, "pass");
 	check("git ls-files substitutes", (await bashGate({ input: { command: "echo $(git ls-files)" } })).action, "pass");
 	check("git ls-files substitutes with a plain in-scope pathspec", (await bashGate({ input: { command: "echo $(git ls-files inside)" } })).action, "pass");
 	check("other git subcommands ask", (await bashGate({ input: { command: "echo $(git status --short)" } })).action, "ask");

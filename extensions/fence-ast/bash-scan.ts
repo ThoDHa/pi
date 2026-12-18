@@ -250,6 +250,25 @@ export interface BashScanResult {
 	 * injections stay valid; an absent value reads as null.
 	 */
 	gitMagicPathspecAsk?: string | null;
+	/**
+	 * Set when a find word stream carries an action flag of the
+	 * disqualifying families (PI-12): the executor family (-exec, with
+	 * -execdir behind it, and -ok, with -okdir) executes an arbitrary
+	 * command over the walked tree whose payload the scan cannot see
+	 * through, and the synthesis family (-printf, -fprintf) processes
+	 * byte escapes that can synthesize path spellings the operand gate
+	 * never saw, so the consumer asks with this detail. The consulted
+	 * streams are the top-level find identity and interposer-stripped
+	 * streams whose stripped spelling reaches find (the same strip the
+	 * EXT-60 git ask runs). The executor-payload piece streams the git
+	 * floor consults are not consulted here, a recorded residual: a
+	 * find spelling riding inside an executor payload keeps its
+	 * pre-PI-12 pass (bash -c "find inside -exec rm {} \\;"), the one
+	 * uncovered class the git floor models and this floor does not.
+	 * Optional like the other provenance fields so suite scan
+	 * injections stay valid; an absent value reads as null.
+	 */
+	findActionAsk?: string | null;
 	/** Path-like operands in walk order, deduped; empty under substitution or bail. */
 	operands: string[];
 	/**
@@ -387,6 +406,7 @@ export interface BashTriggerSegments {
 	envVector?: string;
 	cd?: string;
 	gitMagicPathspec?: string;
+	findAction?: string;
 	danger?: string;
 }
 
@@ -616,7 +636,14 @@ const SED_INLINE_FILE = /^--file=(.+)$/;
  *   while the format spells no slash, so the operand extraction never
  *   gates it. -fls/-fprint/-fprint0 stay allowed: they emit nothing
  *   to stdout (the substitution result is empty) and their file
- *   targets gate as operands.
+ *   targets gate as operands. The same disqualifying families floor
+ *   the plain form now (PI-12): the findActionAsk scan field asks on
+ *   any disqualifying action flag over the top-level find identity
+ *   and interposer-stripped find streams - the exec family because it
+ *   executes an arbitrary command over the walked tree, the printf
+ *   family because its format synthesizes spellings - while
+ *   -print/-print0/-ls, the -fprint/-fprint0/-fls file writers
+ *   (operand-gated), and -delete (roots-gated) keep their pass.
  * - git: only the ls-files subcommand, whose plain output is tracked
  *   paths under the session cwd. Magic pathspec operands (a leading
  *   :) can spell the repo root and emit paths outside the cwd
@@ -665,9 +692,41 @@ const RESULT_BOUNDED_HEADS: ReadonlySet<string> = new Set(["ls", "find", "git", 
  * find action-flag prefixes that disqualify the bounded classification:
  * -exec (and -execdir behind it) executes, -ok (and -okdir) is its
  * prompting twin, and the printf family emits byte-escape-synthesized
- * spellings through its format.
+ * spellings through its format. The same list is the plain-form
+ * action-flag floor's single source (PI-12): the top-level find
+ * identity and interposer-stripped find streams consult it verbatim,
+ * so both contexts floor on one list and drift between them is
+ * structurally impossible (D3).
  */
 const FIND_DISQUALIFYING_ARG_PREFIXES: readonly string[] = ["-exec", "-ok", "-printf", "-fprintf"];
+
+/**
+ * The two ask-detail classes of the plain-form find action-flag floor
+ * (PI-12): the executor family's wording names the arbitrary-command
+ * execution over the walked tree, the synthesis family's wording
+ * names the byte-escape synthesis the operand gate never saw.
+ */
+type FindActionFamily = "executor" | "synthesis";
+
+/**
+ * The family class of one find argument token under the plain-form
+ * action-flag floor (PI-12), matched against
+ * FIND_DISQUALIFYING_ARG_PREFIXES - the same list the bounded
+ * classification consults, the single source for both contexts (D3) -
+ * so the prefix geometry is shared: -exec covers -execdir, -ok covers
+ * -okdir, and the printf entries stand exact. The printf entries
+ * classify synthesis, the exec and ok entries executor. The allowed
+ * families are prefix-disjoint from every entry (-print, -print0,
+ * -fprint, -fprint0, -fls, and -delete start with no list entry), a
+ * pinned invariant, so no allowed spelling can fire this floor.
+ */
+function findActionFlagFamily(flag: string): FindActionFamily | null {
+	for (const prefix of FIND_DISQUALIFYING_ARG_PREFIXES) {
+		if (!flag.startsWith(prefix)) continue;
+		return prefix === "-printf" || prefix === "-fprintf" ? "synthesis" : "executor";
+	}
+	return null;
+}
 
 /**
  * printf escape classes that can synthesize arbitrary bytes (a slash
@@ -885,6 +944,8 @@ interface ScanAccumulator {
 	cdAsk: string | null;
 	/** The colon-leading git magic-pathspec ask detail (EXT-60), null until a git word stream (top level, interposer-stripped, or executor payload) carries one; top-level message-data roles skip. */
 	gitMagicPathspecAsk: string | null;
+	/** The find action-flag ask detail (PI-12), null until a find word stream (top level or interposer-stripped) carries a disqualifying action flag. */
+	findActionAsk: string | null;
 	operands: string[];
 	operandPositions: Record<string, string>;
 	operandSegments: Record<string, string>;
@@ -3135,6 +3196,14 @@ function gitMagicPathspecAskDetail(word: string): string {
 	return `git argument "${word}" is a colon-leading magic pathspec, which can spell the repository root the scan cannot resolve; approve interactively or spell the pathspec explicitly`;
 }
 
+/** The ask detail for one find action-flag token, per family: the executor wording names the execution risk, the synthesis wording names the byte-escape synthesis. */
+function findActionAskDetail(flag: string, family: FindActionFamily): string {
+	if (family === "executor") {
+		return `find action flag "${flag}" executes an arbitrary command over the walked tree whose payload the scan cannot see through; approve interactively or drop the flag`;
+	}
+	return `find action flag "${flag}" processes byte escapes in its format that can synthesize path spellings the operand gate never saw; approve interactively or drop the flag`;
+}
+
 /** The duration token a timeout spelling positions before its command: a bare or unit-suffixed number (5, 10s, 0.5m). A bare-integer duration parses as a number node, so the top-level argument stream may not carry it at all. */
 const TIMEOUT_DURATION_PATTERN = /^\d+(?:\.\d+)?[smhd]?$/;
 
@@ -3172,6 +3241,38 @@ function gitColonMagicPathspecAsk(bindsLeadingDuration: boolean, words: string[]
 	if (index >= words.length || bashExecutorTokenIdentity(words[index]) !== "git") return null;
 	for (let i = index + 1; i < words.length; i++) {
 		if (words[i].startsWith(":")) return gitMagicPathspecAskDetail(words[i]);
+	}
+	return null;
+}
+
+/**
+ * The find action-flag ask over one find word stream (PI-12): the
+ * walk strips the leading BASH_INTERPOSER_WORDS identities (command,
+ * env, nohup, nice, timeout, exec), plus, when bindsLeadingDuration
+ * holds, the duration token a timeout identity positions before its
+ * command, and when the stripped spelling reaches the find identity
+ * it asks on the first action-flag token that follows. The strip is
+ * the EXT-60 git walk's with find in place of git, so the same early
+ * stop stays uncovered even when execution would reach find: env
+ * assignment words (env FOO=bar find -exec passes), flag-carrying
+ * interposer spellings (timeout -k 5, nice -n 5), composite durations
+ * (timeout 1h30m), and wrappers outside the vocabulary (watch find
+ * passes; sudo is caught by the superuser danger floor, not this
+ * walk). Executor-payload piece streams are not consulted, the
+ * recorded residual the git floor models and this floor does not.
+ */
+function findActionFlagAsk(bindsLeadingDuration: boolean, words: string[]): string | null {
+	let index = 0;
+	if (bindsLeadingDuration && index < words.length && TIMEOUT_DURATION_PATTERN.test(words[index])) index++;
+	while (index < words.length && BASH_INTERPOSER_WORDS.has(bashExecutorTokenIdentity(words[index]))) {
+		const interposer = bashExecutorTokenIdentity(words[index]);
+		index++;
+		if (interposer === "timeout" && index < words.length && TIMEOUT_DURATION_PATTERN.test(words[index])) index++;
+	}
+	if (index >= words.length || bashExecutorTokenIdentity(words[index]) !== "find") return null;
+	for (let i = index + 1; i < words.length; i++) {
+		const family = findActionFlagFamily(words[i]);
+		if (family !== null) return findActionAskDetail(words[i], family);
 	}
 	return null;
 }
@@ -3422,6 +3523,34 @@ function handleCommand(node: BashSyntaxNode, acc: ScanAccumulator, source: strin
 					recordTriggerSegment(acc, "gitMagicPathspec", node.text);
 					break;
 				}
+			}
+		}
+	}
+	// The find action-flag ask (PI-12) runs family-wide over the
+	// top-level find identity: an -exec spelling executes an arbitrary
+	// command over the walked tree whose payload the scan cannot see
+	// through, and a -printf spelling processes byte escapes that can
+	// synthesize path spellings the operand gate never saw, so both ask
+	// whether or not any operand gates. The list consulted is
+	// FIND_DISQUALIFYING_ARG_PREFIXES, the single source the bounded
+	// classification consults too, so no separate find vocabulary can
+	// drift. The allowed families are prefix-disjoint from every list
+	// entry (-print, -print0, -fprint, -fprint0, -fls, -delete), the
+	// pinned boundary that keeps their pass.
+	if (acc.findActionAsk === null) {
+		if (identity === "find") {
+			for (let i = 0; i < argTokens.length; i++) {
+				const family = findActionFlagFamily(argTokens[i].text);
+				if (family === null) continue;
+				acc.findActionAsk = findActionAskDetail(argTokens[i].text, family);
+				recordTriggerSegment(acc, "findAction", node.text);
+				break;
+			}
+		} else if (BASH_INTERPOSER_WORDS.has(identity)) {
+			const ask = findActionFlagAsk(identity === "timeout", argTokens.map((token) => token.text));
+			if (ask !== null) {
+				acc.findActionAsk = ask;
+				recordTriggerSegment(acc, "findAction", node.text);
 			}
 		}
 	}
@@ -3896,6 +4025,7 @@ function walkTree(rootNode: BashSyntaxNode, source: string): ScanAccumulator {
 		envVectorPosture: null,
 		cdAsk: null,
 		gitMagicPathspecAsk: null,
+		findActionAsk: null,
 		operands: [],
 		operandPositions: {},
 		operandSegments: {},
@@ -3919,7 +4049,8 @@ function walkTree(rootNode: BashSyntaxNode, source: string): ScanAccumulator {
  * proven-bounded substitution sites the EXT-40 classification cleared),
  * executor, interposition, the execution-vector name and posture,
  * operands with their extraction-position provenance, cdAsk, the git
- * magic-pathspec ask (EXT-60), the seam
+ * magic-pathspec ask (EXT-60), the find action-flag ask (PI-12), the
+ * seam
  * contract (EXT-52-1), and the danger trigger classes (EXT-52-2). The
  * assembly (assembleScanVerdict) mirrors the lexical scanner's decision
  * order, the confined-rm exemption classifies over the same tree, and
@@ -3969,7 +4100,7 @@ export async function runBashScan(command: string): Promise<BashScanResult> {
  * floor. The danger classes ride the accumulator on every branch and
  * merge through withProvenance after the danger re-parse.
  */
-function assembleScanVerdict(acc: ScanAccumulator, command: string): Omit<BashScanResult, "operandPositions" | "operandSegments" | "triggerSegments" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds" | "dangerClasses" | "gitMagicPathspecAsk"> {
+function assembleScanVerdict(acc: ScanAccumulator, command: string): Omit<BashScanResult, "operandPositions" | "operandSegments" | "triggerSegments" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds" | "dangerClasses" | "gitMagicPathspecAsk" | "findActionAsk"> {
 	if (acc.interposed !== null) {
 		return { substitution: acc.substitution, executor: acc.executor, bail: acc.bail, envVector: acc.envVector, envVectorPosture: acc.envVectorPosture, cdAsk: null, operands: [], interposed: acc.interposed };
 	}
@@ -3992,7 +4123,7 @@ function assembleScanVerdict(acc: ScanAccumulator, command: string): Omit<BashSc
  */
 function withProvenance(
 	acc: ScanAccumulator,
-	shape: Omit<BashScanResult, "operandPositions" | "operandSegments" | "triggerSegments" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds" | "dangerClasses" | "gitMagicPathspecAsk">,
+	shape: Omit<BashScanResult, "operandPositions" | "operandSegments" | "triggerSegments" | "substitutionKinds" | "boundedSubstitutions" | "seamFeeds" | "dangerClasses" | "gitMagicPathspecAsk" | "findActionAsk">,
 ): BashScanResult {
-	return { ...shape, operandPositions: acc.operandPositions, operandSegments: acc.operandSegments, triggerSegments: acc.triggerSegments, substitutionKinds: acc.substitutionKinds, boundedSubstitutions: acc.boundedSubstitutions, seamFeeds: acc.seamFeeds, dangerClasses: acc.dangerClasses, gitMagicPathspecAsk: acc.gitMagicPathspecAsk };
+	return { ...shape, operandPositions: acc.operandPositions, operandSegments: acc.operandSegments, triggerSegments: acc.triggerSegments, substitutionKinds: acc.substitutionKinds, boundedSubstitutions: acc.boundedSubstitutions, seamFeeds: acc.seamFeeds, dangerClasses: acc.dangerClasses, gitMagicPathspecAsk: acc.gitMagicPathspecAsk, findActionAsk: acc.findActionAsk };
 }

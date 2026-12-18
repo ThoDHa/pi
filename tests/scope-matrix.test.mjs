@@ -55,9 +55,11 @@
  * so both halves of the fence are crossed.
  *
  * Commands (the 2026-12-15 scope addition): find including the
- * filesystem-wide `find /`; the rm cleanup family at the real-scope
- * fixture where the confined-rm exemption applies, plus one f1
- * composition flip; git with pathspec magic; sed and awk with
+ * filesystem-wide `find /` and the action-flag floor (the executor
+ * and synthesis families ask family-wide through the scan floor, the
+ * allowed families pinned, PI-12); the rm cleanup family at the
+ * real-scope fixture where the confined-rm exemption applies, plus
+ * one f1 composition flip; git with pathspec magic; sed and awk with
  * slash-delimited patterns (the awk program operand ruled into the
  * role model by PI-10, the boundary rows pinning -e values, the
  * unlisted-flag collapse, and assignment operands); grep with quoted
@@ -70,6 +72,7 @@
  *    candidate escaping, and any input the core cannot prove usable,
  *    asks (EXT-72 resolution-authoritative semantics).
  * R2 role-model data positions pass: a modeled data argument (sed
+ * R2 role-model data positions pass: a modeled data argument (sed
  *    script, awk program operand, grep pattern, date format, git
  *    message, tasks message and digest values, find -name values)
  *    never gates, per the 2026-11-29 user directive that fencing
@@ -77,7 +80,9 @@
  *    the PI-10 ruling with its exec-bearing subset still asking
  *    through the guard.
  * R3 unmodeled families and flag drift fail closed to ask (brace
- *    expansion, unlisted tasks verbs, unmodeled grep and awk flags).
+ *    expansion, unlisted tasks verbs, unmodeled grep and awk flags,
+ *    the find action flags: the executor and synthesis families ask
+ *    family-wide, PI-12).
  * R4 the magic-pathspec family asks family-wide (EXT-60: a
  *    colon-leading pathspec can spell the repository root the scan
  *    cannot resolve).
@@ -361,19 +366,31 @@ pathRow("P-TOOLS", "f1", "f1 tools: ls outside", "ls", { path: "../outside" }, {
 
 // ===== COMMANDS AXIS ====================================================
 
-// --- C-FIND ---------------------------------------------------------------
+// --- C-FIND: the action-flag floor posture (PI-12) -----------------------
+// The executor family (-exec with -execdir behind it, -ok with -okdir,
+// either terminator) and the synthesis family (-printf, -fprintf) ask
+// family-wide through the scan floor; the plain emitters (-print,
+// -print0, -ls), the file writers (-fprint, -fprint0, -fls, gated by
+// their file-target operands), and -delete (gated by the roots
+// operand) keep their pass.
 bashRow("C-FIND", "f1", "f1 find: find inside (bare name defaults in)", "find inside", { basis: "R1", expect: "pass" });
 bashRow("C-FIND", "f1", "f1 find: find . (dot defaults in)", "find .", { basis: "R1", expect: "pass" });
 bashRow("C-FIND", "f1", "f1 find: find / (filesystem-wide)", "find /", { basis: "R1", expect: "ask" });
 bashRow("C-FIND", "f1", "f1 find: find inside -name '*.txt' (-name value is pattern data)", "find inside -name '*.txt'", { basis: "R2+R1", expect: "pass" });
 bashRow("C-FIND", "f1", "f1 find: find /etc -name x (out-of-scope root operand)", "find /etc -name x", { basis: "R1", expect: "ask" });
-bashRow("C-FIND", "f1", "f1 find: find inside -exec rm {} \\; (executor class; the in-scope bare-name root leaves no operand to gate)", "find inside -exec rm {} \\;", { basis: "R3", expect: "pass", doctrine: "ask" });
-bashRow("C-FIND", "f1", "f1 find: find inside -ok rm {} \\; (the prompting executor twin)", "find inside -ok rm {} \\;", { basis: "R3", expect: "pass", doctrine: "ask" });
-bashRow("C-FIND", "f1", "f1 find: find inside -printf '%p\\n' (synthesis class)", "find inside -printf '%p\\n'", { basis: "R3", expect: "pass", doctrine: "ask" });
-bashRow("C-FIND", "f1", "f1 find: find inside -fprintf smx-f.txt '%p' (synthesis class, in-scope file)", "find inside -fprintf smx-f.txt '%p'", { basis: "R3", expect: "pass", doctrine: "ask" });
+bashRow("C-FIND", "f1", "f1 find: find inside -exec rm {} \\; (executor class; the in-scope bare-name root leaves no operand to gate)", "find inside -exec rm {} \\;", { basis: "R3", expect: "ask" });
+bashRow("C-FIND", "f1", "f1 find: find inside -ok rm {} \\; (the prompting executor twin)", "find inside -ok rm {} \\;", { basis: "R3", expect: "ask" });
+bashRow("C-FIND", "f1", "f1 find: find inside -printf '%p\\n' (synthesis class)", "find inside -printf '%p\\n'", { basis: "R3", expect: "ask" });
+bashRow("C-FIND", "f1", "f1 find: find inside -fprintf smx-f.txt '%p' (synthesis class, in-scope file)", "find inside -fprintf smx-f.txt '%p'", { basis: "R3", expect: "ask" });
 bashRow("C-FIND", "f1", "f1 find: find inside -fprintf a tmp spelling '%p' (the out-of-scope file operand gates)", `find inside -fprintf ${path.join(REAL_TMP, "scope-matrix-f.txt")} '%p'`, { basis: "R1", expect: "ask" });
 bashRow("C-FIND", "f1", "f1 find: echo $(find inside) (bounded producer, in-scope operands)", "echo $(find inside)", { basis: "R6+R1", expect: "pass" });
 bashRow("C-FIND", "f6", "f6 find: find the store root (extra root admitted)", `find ${t6.store}`, { basis: "R1", expect: "pass" });
+bashRow("C-FIND", "f1", "f1 find: find inside -execdir rm {} \\; (the -exec prefix's directory twin)", "find inside -execdir rm {} \\;", { basis: "R3", expect: "ask" });
+bashRow("C-FIND", "f1", "f1 find: find inside -okdir rm {} + (the -ok prefix's directory twin, plus terminator)", "find inside -okdir rm {} +", { basis: "R3", expect: "ask" });
+bashRow("C-FIND", "f1", "f1 find: find inside -exec rm {} + (the plus terminator)", "find inside -exec rm {} +", { basis: "R3", expect: "ask" });
+bashRow("C-FIND", "f1", "f1 find: find inside -fprint smx-f.txt (the allowed file writer, in-scope target)", "find inside -fprint smx-f.txt", { basis: "R1", expect: "pass" });
+bashRow("C-FIND", "f1", "f1 find: find inside -printf '%p\\n' | xargs rm (the pipe re-entry composition, floored producer)", "find inside -printf '%p\\n' | xargs rm", { basis: "R3", expect: "ask" });
+bashRow("C-FIND", "f1", "f1 find: find inside -print0 | xargs -0 rm (the plain-emitter twin stays pass)", "find inside -print0 | xargs -0 rm", { basis: "R1", expect: "pass" });
 
 // --- C-RM: the cleanup family at the real-scope fixture (companions ride
 // the exemption under the PI-13 compound ruling's unchanged guard
@@ -540,7 +557,7 @@ bashRow("F-BAIL", "f1", "f1 bail: an unterminated quote blocks headless", 'cat .
 // removed, or moved changes a pinned number and fails the suite, so
 // the matrix cannot drift from its recorded placement.
 
-const EXPECTED_ROW_COUNT = 263;
+const EXPECTED_ROW_COUNT = 269;
 const EXPECTED_FAMILY_COUNTS = {
 	"P-REL-IN": 7,
 	"P-REL-ESC": 7,
@@ -559,7 +576,7 @@ const EXPECTED_FAMILY_COUNTS = {
 	"P-TILDE": 13,
 	"P-UNICODE": 2,
 	"P-TOOLS": 10,
-	"C-FIND": 12,
+	"C-FIND": 18,
 	"C-RM": 20,
 	"C-GIT": 9,
 	"C-SED": 11,
@@ -575,7 +592,7 @@ const EXPECTED_FAMILY_COUNTS = {
 	"F-BAIL": 2,
 };
 const EXPECTED_FIXTURE_COUNTS = {
-	f1: 171,
+	f1: 177,
 	f2: 33,
 	f3: 12,
 	f4: 7,
