@@ -9,6 +9,8 @@
 # Deliberately absent (manual, LLM-calling, documented in tests/README.md):
 #   bash tests/task-storage-isolation/run-skeleton.sh
 #   bash tests/task-storage-isolation/run-e2e-roundtrip.sh
+#   node tests/fence-ask-smoke.mjs
+#   node tests/fence-posture-e2e.mjs
 #
 # Node suites are discovered from tests/*.test.mjs, so a new suite is
 # covered by default. The exclusions below are conscious, not an

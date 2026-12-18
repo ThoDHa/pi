@@ -49,6 +49,46 @@ writes under channel attribution, and masked-read denials in the same
 child session. The opencode counterpart of this gate lives in the
 dotfiles repo with the opencode enforcement column.
 
+    node tests/fence-posture-e2e.mjs [model] [--negative-control]
+
+The fence posture divergence's end-to-end gate (PI-7, PI-9): four legs
+drive the real posture stamp and the real pend guard across real
+process boundaries, composing the two lanes above — the
+real-parent-dispatches-real-child shape for the stamp leg and the
+driven-top-with-real-children shape for the pend-guard legs. Leg 1
+dispatches one real worker child from a real parent one-shot json
+session stamped off via the inherited PISCOPE_FENCE_POSTURE=off seed:
+the child's out-of-scope read passes and no request file ever reaches
+the parent's forwarding root; those two structural checks carry the
+verdict, while the parent's wall clock prints as advisory narrative
+against the child's 45 s ask-wait stall bound (sized above the
+measured pure-LLM latency of the off-leg round trip), so a
+provider-slow day cannot false-red the leg. The bound's hard
+assertion lives only in the negative control, where the failure
+direction is sound. Legs 2, 2c, and 3 run the suite
+process as the driven top on the real 500 ms serving tick with the
+real resolveRulingSurface over a recording stub ui.select: a disarmed
+top holds the armed child's forwarded ask pended with zero prompts and
+no decision across at least six ticks, re-arming prompts it exactly
+once and the Yes ruling resolves through the real wire into the top's
+ledger, a post-re-arm fresh dispatch prompts on the serving tick
+without pending, and a never-re-armed ask is evicted past the
+staleness bound with the child failing closed naming its own 8000 ms
+bound. Run time is minutes (five real LLM runs); each spawned pi run
+is killed at its own bound. The credential lane is the
+run-e2e-roundtrip lane: an ambient ZAI_API_KEY wins, otherwise the
+provider key is read from the host auth store into the run's process
+environment only. The suite refuses to run with ambient posture or
+provisioning env keys set (PISCOPE_FENCE_POSTURE, FENCE_DISABLE,
+PISCOPE_ASK_WAIT_MS, PISCOPE_ASK_FORWARDING_ROOT,
+PISCOPE_ASK_CHILD_TOKEN, PISCOPE_EXTRA_ROOTS, PI_MANAGER_MODE) — the
+poisoning class the scrubbed child envs exist for — so run it from an
+environment without them. --negative-control runs only leg 1's shape
+with the parent stamped on and asserts the inverted expectations (the
+armed child blocks on its bound, the secret never arrives, a request
+file appears): the red-side discrimination evidence, run once by the
+implementer and recorded in the PI-9 task file's Work Log.
+
 Fixture posture: the hosted service hands its CLI a minimal
 environment (PATH/HOME/TASKS_SESSION) by design and the tasks CLI
 resolves no local .tasks tree, so the suite provides the fixture board

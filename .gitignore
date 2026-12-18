@@ -15,6 +15,7 @@
 !/tests/run-all.sh
 !/tests/README.md
 !/tests/fence-ask-smoke.mjs
+!/tests/fence-posture-e2e.mjs
 !/tests/task-storage-isolation/
 /extensions/*
 !/extensions/protected-paths.ts
